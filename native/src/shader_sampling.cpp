@@ -682,10 +682,14 @@ std::string shader_modules(std::uintptr_t hooked_target)
 
     const auto hook_module = module_for_address(hooked_target);
     const auto device_module = module_for_address(primary_route);
+    const bool both_mapped = hook_module != "unmapped" &&
+        device_module != "unmapped" &&
+        hook_module != "name-unavailable" &&
+        device_module != "name-unavailable";
 
     return "hookModule=" + hook_module +
         ";deviceModule=" + device_module +
-        ";sameModule=" + std::to_string(hook_module == device_module ? 1 : 0) +
+        ";sameModule=" + std::to_string(both_mapped && hook_module == device_module ? 1 : 0) +
         ";routeObjects=" + std::to_string(primary_count) +
         ";otherRouteObjects=" + std::to_string(other_count) +
         ";noRoute=" + std::to_string(no_route) +
