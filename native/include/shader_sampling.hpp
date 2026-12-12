@@ -10,6 +10,11 @@ namespace zulufx::graphics::sampling
     void record_present() noexcept;
     void record_shader(ID3D11PixelShader *shader) noexcept;
     void record_created_shader(ID3D11PixelShader *shader) noexcept;
+    // Borrowed pointer valid only while the active observer is held under
+    // its control mutex. A single reference is retained for this observer.
+    ID3D11Device *borrowed_game_device() noexcept;
+    std::uintptr_t game_create_entry() noexcept;
+    void release_game_device() noexcept;
     std::string set_mode(const char *mode);
     std::string status();
     std::string compare();
