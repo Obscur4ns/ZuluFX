@@ -25,6 +25,7 @@ namespace
     {
         std::atomic<std::uintptr_t> identity{0};
         std::atomic<std::uintptr_t> owning_device{0};
+        std::atomic<std::uintptr_t> create_entry{0};
         std::atomic<std::uint64_t> bindings{0};
     };
 
@@ -60,7 +61,8 @@ namespace
             ((identity >> 4) ^ (identity >> 16) ^ (identity >> 32)) % kSlots);
     }
 
-    std::uintptr_t get_shader_device(ID3D11PixelShader *shader) noexcept
+    std::uintptr_t get_shader_device(
+        ID3D11PixelShader *shader, std::uintptr_t *create_entry = nullptr) noexcept
     {
         if (shader == nullptr)
             return 0;
@@ -71,6 +73,14 @@ namespace
             return 0;
 
         const auto key = reinterpret_cast<std::uintptr_t>(device);
+
+        if (create_entry != nullptr)
+        {
+            // ID3D11Device::CreatePixelShader occupies COM vtable slot 15.
+            void **vtable = *reinterpret_cast<void ***>(device);
+            *create_entry = reinterpret_cast<std::uintptr_t>(vtable[15]);
+        }
+
         device->Release();
         return key;
     }
@@ -96,9 +106,12 @@ namespace
                 {
                     existing = identity;
                     if (device_source != nullptr)
-                        entry.owning_device.store(
-                            get_shader_device(device_source),
-                            std::memory_order_release);
+                    {
+                        std::uintptr_t create_entry = 0;
+                        const auto device = get_shader_device(device_source, &create_entry);
+                        entry.create_entry.store(create_entry, std::memory_order_release);
+                        entry.owning_device.store(device, std::memory_order_release);
+                    }
                 }
                 else
                 {
@@ -155,6 +168,9 @@ void reset() noexcept
         g_off[i].owning_device.store(0, std::memory_order_relaxed);
         g_on[i].owning_device.store(0, std::memory_order_relaxed);
         g_seen[i].owning_device.store(0, std::memory_order_relaxed);
+        g_off[i].create_entry.store(0, std::memory_order_relaxed);
+        g_on[i].create_entry.store(0, std::memory_order_relaxed);
+        g_seen[i].create_entry.store(0, std::memory_order_relaxed);
         g_off[i].identity.store(0, std::memory_order_release);
         g_on[i].identity.store(0, std::memory_order_release);
         g_seen[i].identity.store(0, std::memory_order_release);
@@ -530,6 +546,63 @@ std::string device_coverage()
         ";unassigned=" + std::to_string(unassigned_objects) +
         ";dropped=" + std::to_string(g_seen_dropped.load(std::memory_order_relaxed) +
             g_creation_devices_dropped.load(std::memory_order_relaxed));
+}
+
+std::string shader_routes(std::uintptr_t hooked_target)
+{
+    if (hooked_target == 0)
+        return "error:observer-not-active";
+
+    std::uint64_t known_match = 0;
+    std::uint64_t unknown_match = 0;
+    std::uint64_t unknown_other = 0;
+    std::uint64_t no_route = 0;
+    std::uintptr_t other_entry = 0;
+
+    for (const ShaderCount &entry : g_seen)
+    {
+        const auto shader = entry.identity.load(std::memory_order_acquire);
+        if (shader == 0 || entry.bindings.load(std::memory_order_relaxed) == 0)
+            continue;
+
+        const auto path = entry.create_entry.load(std::memory_order_acquire);
+        if (path == 0)
+        {
+            ++no_route;
+            continue;
+        }
+
+        const bool known = identity::hash_for(
+            reinterpret_cast<ID3D11PixelShader *>(shader)) != 0;
+
+        if (path == hooked_target)
+        {
+            if (known)
+                ++known_match;
+            else
+                ++unknown_match;
+        }
+        else if (!known)
+        {
+            ++unknown_other;
+            if (other_entry == 0)
+                other_entry = path;
+        }
+    }
+
+    char hook_text[32] = {};
+    char other_text[32] = {};
+    std::snprintf(hook_text, sizeof(hook_text), "%llX",
+        static_cast<unsigned long long>(hooked_target));
+    std::snprintf(other_text, sizeof(other_text), "%llX",
+        static_cast<unsigned long long>(other_entry));
+
+    return std::string("hook=") + hook_text +
+        ";knownMatch=" + std::to_string(known_match) +
+        ";unknownMatch=" + std::to_string(unknown_match) +
+        ";unknownOther=" + std::to_string(unknown_other) +
+        ";noRoute=" + std::to_string(no_route) +
+        ";otherEntry=" + other_text;
 }
 
 std::string coverage()
