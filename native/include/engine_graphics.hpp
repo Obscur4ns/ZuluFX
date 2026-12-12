@@ -20,4 +20,5 @@ namespace zulufx::graphics::engine
 
     Snapshot snapshot() noexcept;
     std::string status(const Snapshot &state, const ID3D11Device *observed_device);
+    std::string identity_status(const ID3D11Device *observed_device);
 }
