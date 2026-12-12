@@ -431,6 +431,16 @@ std::string attach_game_creation()
     if (target == g_ps_target || target == g_present_target)
         return "error:unexpected-game-hook-address";
 
+    // For this first experiment, only hook Microsoft's d3d11.dll path.
+    // Decline unexpected wrappers until they've been investigated separately.
+    HMODULE target_module = nullptr;
+    constexpr DWORD module_flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if (!GetModuleHandleExW(module_flags,
+        reinterpret_cast<LPCWSTR>(target), &target_module) ||
+        target_module == nullptr || target_module != GetModuleHandleW(L"d3d11.dll"))
+        return "error:game-target-not-d3d11";
+
     void *trampoline = nullptr;
     MH_STATUS result = MH_CreateHook(target,
         reinterpret_cast<void *>(&observed_game_create_pixel_shader),
@@ -445,7 +455,13 @@ std::string attach_game_creation()
     result = MH_EnableHook(target);
     if (result != MH_OK)
     {
-        MH_RemoveHook(target);
+        const MH_STATUS removed = MH_RemoveHook(target);
+        if (removed != MH_OK)
+        {
+            // Retain the target/trampoline for observer-stop cleanup.
+            g_game_create_target = target;
+            return minhook_error("remove-failed-game-hook", removed);
+        }
         g_original_game_create_pixel_shader = nullptr;
         return minhook_error("enable-game-hook", result);
     }
