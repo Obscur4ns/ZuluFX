@@ -13,5 +13,6 @@ namespace zulufx::graphics
     std::string sample_compare();
     std::string shader_status();
     std::string shader_coverage();
+    std::string sample_coverage();
     std::string probe_shader_creation();
 }
