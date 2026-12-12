@@ -10,7 +10,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.5.3";
+    constexpr char kVersion[] = "0.5.4";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -62,7 +62,8 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
              std::strcmp(command, "shader-status") == 0 ||
              std::strcmp(command, "shader-probe") == 0 ||
              std::strcmp(command, "shader-coverage") == 0 ||
-             std::strcmp(command, "sample-coverage") == 0)
+             std::strcmp(command, "sample-coverage") == 0 ||
+             std::strcmp(command, "shader-devices") == 0)
     {
         try
         {
@@ -90,8 +91,10 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
                 response = zulufx::graphics::probe_shader_creation();
             else if (std::strcmp(command, "shader-coverage") == 0)
                 response = zulufx::graphics::shader_coverage();
-            else
+            else if (std::strcmp(command, "sample-coverage") == 0)
                 response = zulufx::graphics::sample_coverage();
+            else
+                response = zulufx::graphics::shader_devices();
 
             write_response(output, output_size, response.c_str());
         }
