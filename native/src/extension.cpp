@@ -2,6 +2,8 @@
 // Graphics observation is opt-in; normal ZuluFX startup remains unchanged.
 
 #include "dxgi_observer.hpp"
+#include "engine_graphics.hpp"
+#include "shader_sampling.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -10,7 +12,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.5.7";
+    constexpr char kVersion[] = "0.6.0";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -51,7 +53,8 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
         write_response(output, output_size, kProtocol);
     else if (std::strcmp(command, "status") == 0)
         write_response(output, output_size, "bridge-ready;renderer=not-implemented");
-    else if (std::strcmp(command, "observer-start") == 0 ||
+    else if (std::strcmp(command, "engine-graphics") == 0 ||
+             std::strcmp(command, "observer-start") == 0 ||
              std::strcmp(command, "observer-stop") == 0 ||
              std::strcmp(command, "observer-status") == 0 ||
              std::strcmp(command, "sample-off") == 0 ||
@@ -73,7 +76,11 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
         {
             std::string response;
 
-            if (std::strcmp(command, "observer-start") == 0)
+            if (std::strcmp(command, "engine-graphics") == 0)
+                response = zulufx::graphics::engine::status(
+                    zulufx::graphics::engine::snapshot(),
+                    zulufx::graphics::sampling::borrowed_game_device());
+            else if (std::strcmp(command, "observer-start") == 0)
                 response = zulufx::graphics::start_observer();
             else if (std::strcmp(command, "observer-attach-game") == 0)
                 response = zulufx::graphics::attach_game_creation();
