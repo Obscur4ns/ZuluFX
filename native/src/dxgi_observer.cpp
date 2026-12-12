@@ -415,6 +415,14 @@ std::string shader_devices()
     return sampling::device_coverage();
 }
 
+std::string shader_routes()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    return sampling::shader_routes(reinterpret_cast<std::uintptr_t>(g_create_target));
+}
+
 std::string sample_coverage()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
