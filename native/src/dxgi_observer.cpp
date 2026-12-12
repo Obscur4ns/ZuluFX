@@ -2,6 +2,7 @@
 // The hooks only count calls and forward all arguments unchanged.
 
 #include "dxgi_observer.hpp"
+#include "shader_sampling.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
@@ -53,6 +54,7 @@ namespace
     {
         InFlightCall guard;
         g_present_calls.fetch_add(1, std::memory_order_relaxed);
+        sampling::record_present();
         return g_original_present(chain, sync_interval, flags);
     }
 
@@ -64,6 +66,7 @@ namespace
         g_ps_bind_calls.fetch_add(1, std::memory_order_relaxed);
         if (shader == nullptr)
             g_ps_null_calls.fetch_add(1, std::memory_order_relaxed);
+        sampling::record_shader(shader);
 
         g_original_ps_set_shader(context, shader, class_instances, class_count);
     }
@@ -167,6 +170,26 @@ namespace
         g_original_ps_set_shader = nullptr;
         g_observing = false;
     }
+
+std::string sample_control(const char *mode)
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    return sampling::set_mode(mode);
+}
+
+std::string sample_status()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return sampling::status();
+}
+
+std::string sample_compare()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return sampling::compare();
+}
 }
 
 std::string start_observer()
@@ -232,6 +255,7 @@ std::string start_observer()
     g_present_calls.store(0, std::memory_order_relaxed);
     g_ps_bind_calls.store(0, std::memory_order_relaxed);
     g_ps_null_calls.store(0, std::memory_order_relaxed);
+    sampling::reset();
 
     result = MH_EnableHook(MH_ALL_HOOKS);
     if (result != MH_OK)
@@ -260,6 +284,7 @@ std::string stop_observer()
         return minhook_error("disable-hooks", disabled);
 
     g_observing = false;
+    sampling::set_mode("pause");
 
     // Wait for callbacks that had entered the hooks before disabling them.
     // If they do not drain, retain the trampolines instead of freeing live code.
