@@ -11,4 +11,5 @@ namespace zulufx::graphics
     std::string sample_control(const char *mode);
     std::string sample_status();
     std::string sample_compare();
+    std::string shader_status();
 }
