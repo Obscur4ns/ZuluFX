@@ -35,6 +35,8 @@ add_library(zulufx_x64 SHARED
 )
 
 target_compile_features(zulufx_x64 PRIVATE cxx_std_17)
+# Prevent Windows.h from defining min/max macros that collide with std::min/max.
+target_compile_definitions(zulufx_x64 PRIVATE NOMINMAX)
 target_include_directories(zulufx_x64 PRIVATE native/include)
 target_link_libraries(zulufx_x64 PRIVATE minhook d3d11 dxgi user32)
 
