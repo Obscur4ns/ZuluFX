@@ -171,25 +171,6 @@ namespace
         g_observing = false;
     }
 
-std::string sample_control(const char *mode)
-{
-    std::lock_guard<std::mutex> lock(g_control_mutex);
-    if (!g_observing)
-        return "error:observer-not-active";
-    return sampling::set_mode(mode);
-}
-
-std::string sample_status()
-{
-    std::lock_guard<std::mutex> lock(g_control_mutex);
-    return sampling::status();
-}
-
-std::string sample_compare()
-{
-    std::lock_guard<std::mutex> lock(g_control_mutex);
-    return sampling::compare();
-}
 }
 
 std::string start_observer()
@@ -329,4 +310,25 @@ std::string observer_status()
         ";psbind=" + std::to_string(g_ps_bind_calls.load(std::memory_order_relaxed)) +
         ";psnull=" + std::to_string(g_ps_null_calls.load(std::memory_order_relaxed));
 }
+
+std::string sample_control(const char *mode)
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    return sampling::set_mode(mode);
+}
+
+std::string sample_status()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return sampling::status();
+}
+
+std::string sample_compare()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return sampling::compare();
+}
+
 }
