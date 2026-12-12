@@ -1,3 +1,10 @@
+// Development-only native graphics observer experiment.
+// Set earlyObserver=0 and repack to disable early hooking without changing SQF effects.
+class ZuluFX_NativeDevelopment
+{
+    earlyObserver=1;
+};
+
 class CfgPatches
 {
     class ZuluFX
