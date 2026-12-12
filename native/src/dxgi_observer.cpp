@@ -423,6 +423,14 @@ std::string shader_routes()
     return sampling::shader_routes(reinterpret_cast<std::uintptr_t>(g_create_target));
 }
 
+std::string shader_modules()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    return sampling::shader_modules(reinterpret_cast<std::uintptr_t>(g_create_target));
+}
+
 std::string sample_coverage()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
