@@ -30,6 +30,9 @@ namespace
 
     Table g_off{};
     Table g_on{};
+    // Whole-session bindings, including periods when off/on sampling is paused.
+    // This table is bounded and updated without a fingerprint lookup on each bind.
+    Table g_seen{};
 
     // 0 = paused, 1 = NVGs off, 2 = NVGs on.
     std::atomic<unsigned int> g_mode{0};
@@ -38,6 +41,8 @@ namespace
     std::atomic<std::uint64_t> g_off_binds{0};
     std::atomic<std::uint64_t> g_on_binds{0};
     std::atomic<std::uint64_t> g_dropped{0};
+    std::atomic<std::uint64_t> g_seen_dropped{0};
+    std::atomic<std::uint64_t> g_seen_binds{0};
 
     std::size_t hash_identity(std::uintptr_t identity) noexcept
     {
@@ -45,7 +50,9 @@ namespace
             ((identity >> 4) ^ (identity >> 16) ^ (identity >> 32)) % kSlots);
     }
 
-    void add_shader(Table &table, std::uintptr_t identity) noexcept
+    void add_shader(
+        Table &table, std::uintptr_t identity,
+        std::atomic<std::uint64_t> &dropped) noexcept
     {
         const std::size_t start = hash_identity(identity);
 
@@ -76,7 +83,7 @@ namespace
             }
         }
 
-        g_dropped.fetch_add(1, std::memory_order_relaxed);
+        dropped.fetch_add(1, std::memory_order_relaxed);
     }
 
     std::uint64_t find_bindings(const Table &table, std::uintptr_t identity) noexcept
@@ -114,8 +121,10 @@ void reset() noexcept
     {
         g_off[i].bindings.store(0, std::memory_order_relaxed);
         g_on[i].bindings.store(0, std::memory_order_relaxed);
+        g_seen[i].bindings.store(0, std::memory_order_relaxed);
         g_off[i].identity.store(0, std::memory_order_release);
         g_on[i].identity.store(0, std::memory_order_release);
+        g_seen[i].identity.store(0, std::memory_order_release);
     }
 
     g_off_frames.store(0, std::memory_order_relaxed);
@@ -123,6 +132,8 @@ void reset() noexcept
     g_off_binds.store(0, std::memory_order_relaxed);
     g_on_binds.store(0, std::memory_order_relaxed);
     g_dropped.store(0, std::memory_order_relaxed);
+    g_seen_dropped.store(0, std::memory_order_relaxed);
+    g_seen_binds.store(0, std::memory_order_relaxed);
 }
 
 void record_present() noexcept
@@ -140,16 +151,20 @@ void record_shader(ID3D11PixelShader *shader) noexcept
     if (shader == nullptr)
         return;
 
+    const std::uintptr_t key = reinterpret_cast<std::uintptr_t>(shader);
+    g_seen_binds.fetch_add(1, std::memory_order_relaxed);
+    add_shader(g_seen, key, g_seen_dropped);
+
     const unsigned int mode = g_mode.load(std::memory_order_relaxed);
     if (mode == 1)
     {
         g_off_binds.fetch_add(1, std::memory_order_relaxed);
-        add_shader(g_off, reinterpret_cast<std::uintptr_t>(shader));
+        add_shader(g_off, key, g_dropped);
     }
     else if (mode == 2)
     {
         g_on_binds.fetch_add(1, std::memory_order_relaxed);
-        add_shader(g_on, reinterpret_cast<std::uintptr_t>(shader));
+        add_shader(g_on, key, g_dropped);
     }
 }
 
@@ -275,4 +290,38 @@ std::string compare()
 
     return result;
 }
+
+std::string coverage()
+{
+    // No bytecode reads or mutex acquisition happen in the PSSetShader callback.
+    // A report can be taken while observing, but is only a near-current snapshot.
+    std::uint64_t objects = 0;
+    std::uint64_t known_objects = 0;
+    std::uint64_t known_binds = 0;
+
+    for (const ShaderCount &entry : g_seen)
+    {
+        const std::uintptr_t key = entry.identity.load(std::memory_order_acquire);
+        if (key == 0)
+            continue;
+
+        const std::uint64_t count = entry.bindings.load(std::memory_order_relaxed);
+        if (count == 0)
+            continue;
+
+        ++objects;
+        if (identity::hash_for(reinterpret_cast<ID3D11PixelShader *>(key)) != 0)
+        {
+            ++known_objects;
+            known_binds += count;
+        }
+    }
+
+    return "objects=" + std::to_string(objects) +
+        ";known=" + std::to_string(known_objects) +
+        ";binds=" + std::to_string(g_seen_binds.load(std::memory_order_relaxed)) +
+        ";knownBinds=" + std::to_string(known_binds) +
+        ";dropped=" + std::to_string(g_seen_dropped.load(std::memory_order_relaxed));
+}
+
 }
