@@ -3,6 +3,7 @@
 // Collection is bounded and lock-free on the graphics thread.
 
 #include "shader_sampling.hpp"
+#include "shader_identity.hpp"
 
 #include <array>
 #include <atomic>
@@ -245,11 +246,26 @@ std::string compare()
         if (candidate.identity == 0)
             break;
 
-        char line[96] = {};
-        std::snprintf(line, sizeof(line), "%s%llX=%.2f/%.2f",
-            count == 0 ? "" : ",",
-            static_cast<unsigned long long>(candidate.identity),
-            candidate.off_per_100_frames, candidate.on_per_100_frames);
+        char line[112] = {};
+        const std::uint64_t hash = identity::hash_for(
+            reinterpret_cast<ID3D11PixelShader *>(candidate.identity));
+
+        if (hash != 0)
+        {
+            std::snprintf(line, sizeof(line), "%s%llX@%016llX=%.2f/%.2f",
+                count == 0 ? "" : ",",
+                static_cast<unsigned long long>(candidate.identity),
+                static_cast<unsigned long long>(hash),
+                candidate.off_per_100_frames, candidate.on_per_100_frames);
+        }
+        else
+        {
+            std::snprintf(line, sizeof(line), "%s%llX@unknown=%.2f/%.2f",
+                count == 0 ? "" : ",",
+                static_cast<unsigned long long>(candidate.identity),
+                candidate.off_per_100_frames, candidate.on_per_100_frames);
+        }
+
         result += line;
         ++count;
     }
