@@ -10,7 +10,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.5.6";
+    constexpr char kVersion[] = "0.5.7";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -65,7 +65,9 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
              std::strcmp(command, "sample-coverage") == 0 ||
              std::strcmp(command, "shader-devices") == 0 ||
              std::strcmp(command, "shader-routes") == 0 ||
-             std::strcmp(command, "shader-modules") == 0)
+             std::strcmp(command, "shader-modules") == 0 ||
+             std::strcmp(command, "observer-attach-game") == 0 ||
+             std::strcmp(command, "shader-probe-game") == 0)
     {
         try
         {
@@ -73,6 +75,8 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
 
             if (std::strcmp(command, "observer-start") == 0)
                 response = zulufx::graphics::start_observer();
+            else if (std::strcmp(command, "observer-attach-game") == 0)
+                response = zulufx::graphics::attach_game_creation();
             else if (std::strcmp(command, "observer-stop") == 0)
                 response = zulufx::graphics::stop_observer();
             else if (std::strcmp(command, "observer-status") == 0)
@@ -91,6 +95,8 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
                 response = zulufx::graphics::shader_status();
             else if (std::strcmp(command, "shader-probe") == 0)
                 response = zulufx::graphics::probe_shader_creation();
+            else if (std::strcmp(command, "shader-probe-game") == 0)
+                response = zulufx::graphics::probe_shader_creation(true);
             else if (std::strcmp(command, "shader-coverage") == 0)
                 response = zulufx::graphics::shader_coverage();
             else if (std::strcmp(command, "sample-coverage") == 0)
