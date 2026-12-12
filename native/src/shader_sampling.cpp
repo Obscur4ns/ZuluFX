@@ -44,6 +44,9 @@ namespace
     // This table is bounded and updated without a fingerprint lookup on each bind.
     Table g_seen{};
     std::array<DeviceCount, kDeviceSlots> g_creation_devices{};
+    // Keep one reference to the actual rendering device while observing.
+    // The reference is obtained from the first live bound shader.
+    std::atomic<ID3D11Device *> g_game_device{nullptr};
 
     // 0 = paused, 1 = NVGs off, 2 = NVGs on.
     std::atomic<unsigned int> g_mode{0};
@@ -98,6 +101,15 @@ namespace
 
         const auto key = reinterpret_cast<std::uintptr_t>(device);
 
+        ID3D11Device *expected = nullptr;
+        if (!g_game_device.compare_exchange_strong(
+            expected, device, std::memory_order_acq_rel,
+            std::memory_order_acquire))
+        {
+            device->Release();
+        }
+        // The winning GetDevice reference is retained until the observer stops.
+
         if (create_entry != nullptr)
         {
             // ID3D11Device::CreatePixelShader occupies COM vtable slot 15.
@@ -105,7 +117,6 @@ namespace
             *create_entry = reinterpret_cast<std::uintptr_t>(vtable[15]);
         }
 
-        device->Release();
         return key;
     }
 
@@ -179,9 +190,34 @@ namespace
     };
 }
 
+ID3D11Device *borrowed_game_device() noexcept
+{
+    return g_game_device.load(std::memory_order_acquire);
+}
+
+std::uintptr_t game_create_entry() noexcept
+{
+    ID3D11Device *device = borrowed_game_device();
+    if (device == nullptr)
+        return 0;
+
+    void **vtable = *reinterpret_cast<void ***>(device);
+    return reinterpret_cast<std::uintptr_t>(vtable[15]);
+}
+
+void release_game_device() noexcept
+{
+    // Called only after hooks have been disabled and in-flight callbacks drained.
+    ID3D11Device *device = g_game_device.exchange(
+        nullptr, std::memory_order_acq_rel);
+    if (device != nullptr)
+        device->Release();
+}
+
 void reset() noexcept
 {
     // Only call before hooks are enabled, with no callbacks in flight.
+    release_game_device();
     g_mode.store(0, std::memory_order_release);
 
     for (std::size_t i = 0; i < kSlots; ++i)
