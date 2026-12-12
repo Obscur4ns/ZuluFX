@@ -17,6 +17,13 @@ FetchContent_Declare(
     GIT_TAG v1.3.4
     GIT_SHALLOW TRUE
 )
+# MinHook v1.3.4 advertises legacy CMake policy compatibility (3.5).
+# CMake 4.0+ lets the parent project raise that policy floor for dependencies,
+# avoiding the 3.10 deprecation without changing MinHook source or its version.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+endif()
+
 FetchContent_MakeAvailable(minhook)
 
 add_library(zulufx_x64 SHARED
