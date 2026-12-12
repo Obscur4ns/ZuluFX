@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ZuluFXNative VERSION 0.3.0 LANGUAGES C CXX)
+project(ZuluFXNative VERSION 0.4.0 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ZuluFX Native Core currently targets Windows x64 only.")
@@ -22,6 +22,7 @@ FetchContent_MakeAvailable(minhook)
 add_library(zulufx_x64 SHARED
     native/src/extension.cpp
     native/src/dxgi_observer.cpp
+    native/src/shader_sampling.cpp
 )
 
 target_compile_features(zulufx_x64 PRIVATE cxx_std_17)
