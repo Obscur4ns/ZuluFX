@@ -11,4 +11,5 @@ namespace zulufx::graphics::sampling
     std::string set_mode(const char *mode);
     std::string status();
     std::string compare();
+    std::string coverage();
 }
