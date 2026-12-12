@@ -1,13 +1,16 @@
 // ZuluFX Native Core - ArmA extension bridge (protocol v1).
-// This initial implementation has no graphics hooks or engine-side effects.
+// Graphics observation is opt-in; normal ZuluFX startup remains unchanged.
+
+#include "dxgi_observer.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <string>
 
 namespace
 {
-    constexpr char kVersion[] = "0.1.0";
+    constexpr char kVersion[] = "0.2.0";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -48,6 +51,28 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
         write_response(output, output_size, kProtocol);
     else if (std::strcmp(command, "status") == 0)
         write_response(output, output_size, "bridge-ready;renderer=not-implemented");
+    else if (std::strcmp(command, "observer-start") == 0 ||
+             std::strcmp(command, "observer-stop") == 0 ||
+             std::strcmp(command, "observer-status") == 0)
+    {
+        try
+        {
+            std::string response;
+
+            if (std::strcmp(command, "observer-start") == 0)
+                response = zulufx::graphics::start_observer();
+            else if (std::strcmp(command, "observer-stop") == 0)
+                response = zulufx::graphics::stop_observer();
+            else
+                response = zulufx::graphics::observer_status();
+
+            write_response(output, output_size, response.c_str());
+        }
+        catch (...)
+        {
+            write_response(output, output_size, "error:observer-exception");
+        }
+    }
     else
         write_response(output, output_size, "error:unknown-command");
 }
