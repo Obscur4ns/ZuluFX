@@ -1,5 +1,5 @@
-// Read-only bridge to Arma 3's official graphics extension exports.
-// No hooks, DirectX calls, COM references, or graphics locks are acquired here.
+// Bridge to Arma 3's official graphics extension exports.
+// Identity checks acquire ArmA's graphics lock before invoking COM methods.
 
 #include "engine_graphics.hpp"
 
@@ -131,6 +131,7 @@ std::string identity_status(const ID3D11Device *observed_device)
 
     ID3D11Device *context_device = nullptr;
     const_cast<ID3D11DeviceContext *>(state.context)->GetDevice(&context_device);
+    const bool has_context_device = context_device != nullptr;
 
     IUnknown *engine_id = identity(const_cast<ID3D11Device *>(state.device));
     IUnknown *context_id = identity(context_device);
@@ -149,7 +150,7 @@ std::string identity_status(const ID3D11Device *observed_device)
         context_device->Release();
 
     return std::string("engineIdentity=ok;ctxDevice=") +
-        flag(context_device != nullptr) +
+        flag(has_context_device) +
         ";ctxComSame=" + context_same +
         ";observerComSame=" + observer_same;
 }
