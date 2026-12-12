@@ -3,6 +3,7 @@
 
 #include "dxgi_observer.hpp"
 #include "shader_sampling.hpp"
+#include "shader_identity.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
@@ -22,6 +23,9 @@ namespace
     using PSSetShaderFunction = void(STDMETHODCALLTYPE *)(
         ID3D11DeviceContext *, ID3D11PixelShader *,
         ID3D11ClassInstance *const *, UINT);
+    using CreatePixelShaderFunction = HRESULT(STDMETHODCALLTYPE *)(
+        ID3D11Device *, const void *, SIZE_T,
+        ID3D11ClassLinkage *, ID3D11PixelShader **);
 
     std::mutex g_control_mutex;
     std::atomic<std::uint64_t> g_present_calls{0};
@@ -31,8 +35,10 @@ namespace
 
     PresentFunction g_original_present = nullptr;
     PSSetShaderFunction g_original_ps_set_shader = nullptr;
+    CreatePixelShaderFunction g_original_create_pixel_shader = nullptr;
     void *g_present_target = nullptr;
     void *g_ps_target = nullptr;
+    void *g_create_target = nullptr;
     bool g_observing = false;
 
     class InFlightCall
@@ -71,6 +77,20 @@ namespace
         g_original_ps_set_shader(context, shader, class_instances, class_count);
     }
 
+    HRESULT STDMETHODCALLTYPE observed_create_pixel_shader(
+        ID3D11Device *device, const void *bytecode, SIZE_T bytecode_length,
+        ID3D11ClassLinkage *linkage, ID3D11PixelShader **shader_out)
+    {
+        InFlightCall guard;
+        const HRESULT result = g_original_create_pixel_shader(
+            device, bytecode, bytecode_length, linkage, shader_out);
+
+        if (SUCCEEDED(result) && shader_out != nullptr && *shader_out != nullptr)
+            identity::record_created(bytecode, bytecode_length, *shader_out);
+
+        return result;
+    }
+
     std::string minhook_error(const char *operation, MH_STATUS status)
     {
         return std::string("error:") + operation + ":" + MH_StatusToString(status);
@@ -86,10 +106,12 @@ namespace
 
     // Query the COM vtables of a temporary D3D11 device and immediate context.
     // These addresses are only candidates for the game's actual DXGI/D3D11 paths.
-    std::string find_hook_addresses(void *&present_address, void *&ps_address)
+    std::string find_hook_addresses(
+        void *&present_address, void *&ps_address, void *&create_address)
     {
         present_address = nullptr;
         ps_address = nullptr;
+        create_address = nullptr;
 
         constexpr wchar_t kWindowClass[] = L"ZuluFX_DXGI_ProbeWindow";
         WNDCLASSW wc = {};
@@ -137,6 +159,12 @@ namespace
                 void **vtable = *reinterpret_cast<void ***>(swap_chain);
                 present_address = vtable[8];
             }
+            if (device != nullptr)
+            {
+                // ID3D11Device::CreatePixelShader is slot 15.
+                void **vtable = *reinterpret_cast<void ***>(device);
+                create_address = vtable[15];
+            }
             if (context != nullptr)
             {
                 // ID3D11DeviceContext::PSSetShader is slot 9.
@@ -156,7 +184,8 @@ namespace
 
         if (FAILED(hr))
             return hresult_error(hr);
-        if (present_address == nullptr || ps_address == nullptr)
+        if (present_address == nullptr || ps_address == nullptr ||
+            create_address == nullptr)
             return "error:probe-hook-address";
 
         return {};
@@ -166,8 +195,10 @@ namespace
     {
         g_present_target = nullptr;
         g_ps_target = nullptr;
+        g_create_target = nullptr;
         g_original_present = nullptr;
         g_original_ps_set_shader = nullptr;
+        g_original_create_pixel_shader = nullptr;
         g_observing = false;
     }
 
@@ -180,12 +211,15 @@ std::string start_observer()
     if (g_observing)
         return "observer=active";
 
-    if (g_present_target != nullptr || g_ps_target != nullptr)
+    if (g_present_target != nullptr || g_ps_target != nullptr ||
+        g_create_target != nullptr)
         return "error:observer-needs-cleanup";
 
     void *present_address = nullptr;
     void *ps_address = nullptr;
-    const std::string probe_error = find_hook_addresses(present_address, ps_address);
+    void *create_address = nullptr;
+    const std::string probe_error =
+        find_hook_addresses(present_address, ps_address, create_address);
     if (!probe_error.empty())
         return probe_error;
 
@@ -219,6 +253,22 @@ std::string start_observer()
     g_ps_target = ps_address;
     g_original_ps_set_shader = reinterpret_cast<PSSetShaderFunction>(ps_trampoline);
 
+    void *create_trampoline = nullptr;
+    result = MH_CreateHook(create_address,
+        reinterpret_cast<void *>(&observed_create_pixel_shader), &create_trampoline);
+    if (result != MH_OK)
+    {
+        MH_RemoveHook(g_ps_target);
+        MH_RemoveHook(g_present_target);
+        MH_Uninitialize();
+        reset_hook_state();
+        return minhook_error("create-shader-hook", result);
+    }
+
+    g_create_target = create_address;
+    g_original_create_pixel_shader =
+        reinterpret_cast<CreatePixelShaderFunction>(create_trampoline);
+
     // A process-wide hook must never remain patched after its DLL unloads.
     HMODULE pinned_module = nullptr;
     constexpr DWORD pin_flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -226,6 +276,7 @@ std::string start_observer()
     if (!GetModuleHandleExW(pin_flags,
         reinterpret_cast<LPCWSTR>(&observed_present), &pinned_module))
     {
+        MH_RemoveHook(g_create_target);
         MH_RemoveHook(g_ps_target);
         MH_RemoveHook(g_present_target);
         MH_Uninitialize();
@@ -237,11 +288,13 @@ std::string start_observer()
     g_ps_bind_calls.store(0, std::memory_order_relaxed);
     g_ps_null_calls.store(0, std::memory_order_relaxed);
     sampling::reset();
+    identity::reset();
 
     result = MH_EnableHook(MH_ALL_HOOKS);
     if (result != MH_OK)
     {
         MH_DisableHook(MH_ALL_HOOKS);
+        MH_RemoveHook(g_create_target);
         MH_RemoveHook(g_ps_target);
         MH_RemoveHook(g_present_target);
         MH_Uninitialize();
@@ -257,7 +310,8 @@ std::string stop_observer()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
 
-    if (g_present_target == nullptr && g_ps_target == nullptr)
+    if (g_present_target == nullptr && g_ps_target == nullptr &&
+        g_create_target == nullptr)
         return "observer=stopped";
 
     const MH_STATUS disabled = MH_DisableHook(MH_ALL_HOOKS);
@@ -275,6 +329,14 @@ std::string stop_observer()
         if (GetTickCount64() - start >= 2000)
             return "error:observer-drain-timeout";
         Sleep(1);
+    }
+
+    if (g_create_target != nullptr)
+    {
+        const MH_STATUS removed = MH_RemoveHook(g_create_target);
+        if (removed != MH_OK)
+            return minhook_error("remove-create-hook", removed);
+        g_create_target = nullptr;
     }
 
     if (g_ps_target != nullptr)
@@ -329,6 +391,12 @@ std::string sample_compare()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
     return sampling::compare();
+}
+
+std::string shader_status()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return identity::status();
 }
 
 }
