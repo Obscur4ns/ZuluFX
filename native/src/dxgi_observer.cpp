@@ -7,6 +7,7 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <MinHook.h>
 
 #include <atomic>
@@ -397,6 +398,89 @@ std::string shader_status()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
     return identity::status();
+}
+
+std::string probe_shader_creation()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+
+    if (!g_observing)
+        return "error:observer-not-active";
+
+    // Load the shader compiler only for this explicit diagnostic command.
+    // Normal extension loading does not depend on D3DCompiler_47.
+    HMODULE compiler_module = LoadLibraryW(L"d3dcompiler_47.dll");
+    if (compiler_module == nullptr)
+        return "error:compiler-not-found";
+
+    using CompileFunction = HRESULT(WINAPI *)(
+        LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
+        LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
+
+    const auto compile = reinterpret_cast<CompileFunction>(
+        GetProcAddress(compiler_module, "D3DCompile"));
+
+    if (compile == nullptr)
+    {
+        FreeLibrary(compiler_module);
+        return "error:compiler-export-not-found";
+    }
+
+    static constexpr char kProbeSource[] =
+        "float4 main() : SV_Target { return float4(0.125,0.25,0.5,1); }";
+
+    ID3DBlob *compiled = nullptr;
+    ID3DBlob *errors = nullptr;
+    const HRESULT compiled_result = compile(
+        kProbeSource, sizeof(kProbeSource) - 1, "ZuluFXProbe", nullptr,
+        nullptr, "main", "ps_5_0", 0, 0, &compiled, &errors);
+
+    if (errors != nullptr)
+        errors->Release();
+    FreeLibrary(compiler_module);
+
+    if (FAILED(compiled_result) || compiled == nullptr)
+    {
+        if (compiled != nullptr)
+            compiled->Release();
+        return "error:probe-compile";
+    }
+
+    ID3D11Device *device = nullptr;
+    const HRESULT device_result = D3D11CreateDevice(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
+
+    if (FAILED(device_result) || device == nullptr)
+    {
+        compiled->Release();
+        return "error:probe-device";
+    }
+
+    ID3D11PixelShader *shader = nullptr;
+    const HRESULT shader_result = device->CreatePixelShader(
+        compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, &shader);
+
+    compiled->Release();
+
+    if (FAILED(shader_result) || shader == nullptr)
+    {
+        if (shader != nullptr)
+            shader->Release();
+        device->Release();
+        return "error:probe-create-shader";
+    }
+
+    // Only the CreatePixelShader hook may populate the identity table.
+    const bool intercepted = identity::hash_for(shader) != 0;
+
+    // The temporary shader is never bound or drawn. Forget its identity
+    // before releasing it so pointer reuse cannot produce false matches.
+    identity::forget(shader);
+    shader->Release();
+    device->Release();
+
+    return intercepted ? "probe=ok;hooked=1" : "probe=ok;hooked=0";
 }
 
 }
