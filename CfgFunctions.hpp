@@ -7,6 +7,7 @@ class CfgFunctions
             file="\ZuluFX\functions\Core";
             class preInit {preInit=1;};
             class postInit {postInit=1;};
+            class initNative {};
             class isNVGActive {};
             class handleVisionMode {};
             class createEffects {};
