@@ -406,6 +406,12 @@ std::string shader_coverage()
     return sampling::coverage();
 }
 
+std::string sample_coverage()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return sampling::sample_coverage();
+}
+
 std::string probe_shader_creation()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
