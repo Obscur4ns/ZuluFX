@@ -17,5 +17,8 @@ namespace zulufx::graphics::identity
     // Zero means this object was not observed being created.
     std::uint64_t hash_for(ID3D11PixelShader *shader) noexcept;
 
+    // Forget a temporary probe shader before its COM object is released.
+    void forget(ID3D11PixelShader *shader) noexcept;
+
     std::string status();
 }
