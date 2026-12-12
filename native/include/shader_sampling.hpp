@@ -17,4 +17,5 @@ namespace zulufx::graphics::sampling
     std::string sample_coverage();
     std::string device_coverage();
     std::string shader_routes(std::uintptr_t hooked_target);
+    std::string shader_modules(std::uintptr_t hooked_target);
 }
