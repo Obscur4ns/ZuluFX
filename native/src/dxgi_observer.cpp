@@ -400,6 +400,12 @@ std::string shader_status()
     return identity::status();
 }
 
+std::string shader_coverage()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return sampling::coverage();
+}
+
 std::string probe_shader_creation()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
