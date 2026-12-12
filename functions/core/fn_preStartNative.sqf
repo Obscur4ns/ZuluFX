@@ -27,9 +27,9 @@ if (getNumber (configFile >> "ZuluFX_NativeDevelopment" >> "earlyObserver") != 1
     diag_log "ZuluFX Native | preStart: early observer disabled.";
 };
 
-if (_version isNotEqualTo "0.5.1") exitWith {
+if !(_version in ["0.5.1","0.5.2"]) exitWith {
     diag_log format [
-        "ZuluFX Native | preStart: early observer requires 0.5.1 (found %1).",
+        "ZuluFX Native | preStart: unsupported observer version %1 (requires 0.5.1 or 0.5.2).",
         _version
     ];
 };
