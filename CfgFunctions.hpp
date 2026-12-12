@@ -5,6 +5,7 @@ class CfgFunctions
         class Core
         {
             file="\ZuluFX\functions\Core";
+            class preStartNative {preStart=1;};
             class preInit {preInit=1;};
             class postInit {postInit=1;};
             class initNative {};
