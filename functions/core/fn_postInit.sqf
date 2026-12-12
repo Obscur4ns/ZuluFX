@@ -48,4 +48,6 @@ call ZuluFX_fnc_startGrainLoop;
 call ZuluFX_fnc_startGainLoop;
 call ZuluFX_fnc_startGatingLoop;
 
+call ZuluFX_fnc_initNative;
+
 ZuluFX_initialized=true;
