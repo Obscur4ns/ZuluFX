@@ -87,7 +87,10 @@ namespace
             device, bytecode, bytecode_length, linkage, shader_out);
 
         if (SUCCEEDED(result) && shader_out != nullptr && *shader_out != nullptr)
+        {
             identity::record_created(bytecode, bytecode_length, *shader_out);
+            sampling::record_created_shader(*shader_out);
+        }
 
         return result;
     }
@@ -404,6 +407,12 @@ std::string shader_coverage()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
     return sampling::coverage();
+}
+
+std::string shader_devices()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return sampling::device_coverage();
 }
 
 std::string sample_coverage()
