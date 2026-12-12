@@ -514,12 +514,14 @@ std::string sample_coverage()
     return sampling::sample_coverage();
 }
 
-std::string probe_shader_creation()
+std::string probe_shader_creation(bool on_game_device)
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
 
     if (!g_observing)
         return "error:observer-not-active";
+    if (on_game_device && g_game_create_target == nullptr)
+        return "error:game-hook-not-active";
 
     // Load the shader compiler only for this explicit diagnostic command.
     // Normal extension loading does not depend on D3DCompiler_47.
@@ -561,17 +563,41 @@ std::string probe_shader_creation()
     }
 
     ID3D11Device *device = nullptr;
-    const HRESULT device_result = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
-
-    if (FAILED(device_result) || device == nullptr)
+    if (on_game_device)
     {
-        compiled->Release();
-        FreeLibrary(compiler_module);
-        return "error:probe-device";
+        device = sampling::borrowed_game_device();
+        if (device == nullptr)
+        {
+            compiled->Release();
+            FreeLibrary(compiler_module);
+            return "error:game-device-not-seen";
+        }
+
+        // The SQF command runs on a different thread than the renderer.
+        // Don't call into a device explicitly created as single-threaded.
+        if ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0)
+        {
+            compiled->Release();
+            FreeLibrary(compiler_module);
+            return "error:game-device-single-threaded";
+        }
+        device->AddRef();
+    }
+    else
+    {
+        const HRESULT device_result = D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+            nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
+
+        if (FAILED(device_result) || device == nullptr)
+        {
+            compiled->Release();
+            FreeLibrary(compiler_module);
+            return "error:probe-device";
+        }
     }
 
+    const auto game_before = g_game_create_calls.load(std::memory_order_relaxed);
     ID3D11PixelShader *shader = nullptr;
     const HRESULT shader_result = device->CreatePixelShader(
         compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, &shader);
@@ -595,6 +621,14 @@ std::string probe_shader_creation()
     identity::forget(shader);
     shader->Release();
     device->Release();
+
+    if (on_game_device)
+    {
+        const bool game_hook_ran =
+            g_game_create_calls.load(std::memory_order_relaxed) > game_before;
+        return std::string("gameProbe=ok;hooked=") + (game_hook_ran ? "1" : "0") +
+            ";hashed=" + (intercepted ? "1" : "0");
+    }
 
     return intercepted ? "probe=ok;hooked=1" : "probe=ok;hooked=0";
 }
