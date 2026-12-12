@@ -15,6 +15,7 @@ namespace zulufx::graphics
     std::string shader_coverage();
     std::string shader_devices();
     std::string shader_routes();
+    std::string shader_modules();
     std::string sample_coverage();
     std::string probe_shader_creation();
 }
