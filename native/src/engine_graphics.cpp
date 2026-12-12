@@ -68,6 +68,8 @@ std::string status(const Snapshot &state, const ID3D11Device *observed_device)
         ";observerDevice=" + flag(observed_device != nullptr) +
         ";samePointer=" + same_pointer;
 
+}
+
 namespace
 {
     struct GraphicsLockGuard
@@ -150,6 +152,5 @@ std::string identity_status(const ID3D11Device *observed_device)
         flag(context_device != nullptr) +
         ";ctxComSame=" + context_same +
         ";observerComSame=" + observer_same;
-}
 }
 }
