@@ -67,5 +67,89 @@ std::string status(const Snapshot &state, const ID3D11Device *observed_device)
         ";reset=" + flag(state.reset_export) +
         ";observerDevice=" + flag(observed_device != nullptr) +
         ";samePointer=" + same_pointer;
+
+namespace
+{
+    struct GraphicsLockGuard
+    {
+        virtual void ReleaseLock() const = 0;
+        virtual ~GraphicsLockGuard() = default;
+    };
+
+    using GraphicsLock = GraphicsLockGuard *(__stdcall *)();
+
+    struct ScopedGraphicsLock
+    {
+        GraphicsLockGuard *guard;
+        ~ScopedGraphicsLock()
+        {
+            if (guard != nullptr)
+                guard->ReleaseLock();
+        }
+    };
+
+    const char *compare_identity(IUnknown *a, IUnknown *b) noexcept
+    {
+        if (a == nullptr || b == nullptr)
+            return "na";
+        return a == b ? "1" : "0";
+    }
+
+    IUnknown *identity(IUnknown *object) noexcept
+    {
+        if (object == nullptr)
+            return nullptr;
+
+        IUnknown *result = nullptr;
+        if (FAILED(object->QueryInterface(__uuidof(IUnknown),
+                reinterpret_cast<void **>(&result))))
+            return nullptr;
+        return result;
+    }
+}
+
+std::string identity_status(const ID3D11Device *observed_device)
+{
+    HMODULE executable = GetModuleHandleW(nullptr);
+    if (executable == nullptr)
+        return "engineIdentity=no-executable";
+
+    auto acquire = reinterpret_cast<GraphicsLock>(
+        GetProcAddress(executable, "RVExtensionGLock"));
+    if (acquire == nullptr)
+        return "engineIdentity=no-lock-export";
+
+    ScopedGraphicsLock lock{acquire()};
+    if (lock.guard == nullptr)
+        return "engineIdentity=lock-unavailable";
+
+    const Snapshot state = snapshot();
+    if (state.device == nullptr || state.context == nullptr)
+        return "engineIdentity=no-engine-device";
+
+    ID3D11Device *context_device = nullptr;
+    const_cast<ID3D11DeviceContext *>(state.context)->GetDevice(&context_device);
+
+    IUnknown *engine_id = identity(const_cast<ID3D11Device *>(state.device));
+    IUnknown *context_id = identity(context_device);
+    IUnknown *observer_id = identity(const_cast<ID3D11Device *>(observed_device));
+
+    const char *context_same = compare_identity(engine_id, context_id);
+    const char *observer_same = compare_identity(engine_id, observer_id);
+
+    if (observer_id != nullptr)
+        observer_id->Release();
+    if (context_id != nullptr)
+        context_id->Release();
+    if (engine_id != nullptr)
+        engine_id->Release();
+    if (context_device != nullptr)
+        context_device->Release();
+
+    return std::string("engineIdentity=ok;ctxDevice=") +
+        flag(context_device != nullptr) +
+        ";ctxComSame=" + context_same +
+        ";observerComSame=" + observer_same;
+}
 }
 }
