@@ -5,6 +5,7 @@
 namespace zulufx::graphics
 {
     std::string start_observer();
+    std::string attach_game_creation();
     std::string stop_observer();
     std::string observer_status();
 
@@ -17,5 +18,5 @@ namespace zulufx::graphics
     std::string shader_routes();
     std::string shader_modules();
     std::string sample_coverage();
-    std::string probe_shader_creation();
+    std::string probe_shader_creation(bool on_game_device = false);
 }
