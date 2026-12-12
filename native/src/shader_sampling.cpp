@@ -5,6 +5,7 @@
 #include "shader_sampling.hpp"
 #include "shader_identity.hpp"
 
+#include <Windows.h>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -59,6 +60,29 @@ namespace
     {
         return static_cast<std::size_t>(
             ((identity >> 4) ^ (identity >> 16) ^ (identity >> 32)) % kSlots);
+    }
+
+    std::string module_for_address(std::uintptr_t address)
+    {
+        if (address == 0)
+            return "none";
+
+        HMODULE module = nullptr;
+        constexpr DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+
+        if (!GetModuleHandleExW(
+            flags, reinterpret_cast<LPCWSTR>(address), &module) ||
+            module == nullptr)
+            return "unmapped";
+
+        char path[MAX_PATH] = {};
+        const DWORD length = GetModuleFileNameA(module, path, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH)
+            return "name-unavailable";
+
+        const char *basename = std::strrchr(path, '\\');
+        return basename != nullptr ? basename + 1 : path;
     }
 
     std::uintptr_t get_shader_device(
@@ -608,6 +632,64 @@ std::string shader_routes(std::uintptr_t hooked_target)
         ";unknownOther=" + std::to_string(unknown_other) +
         ";noRoute=" + std::to_string(no_route) +
         ";otherEntry=" + other_text;
+}
+
+std::string shader_modules(std::uintptr_t hooked_target)
+{
+    if (hooked_target == 0)
+        return "error:observer-not-active";
+
+    // Identify the module containing each entry point. Never call either
+    // function or inspect shader bytecode; only resolve module ownership.
+    std::uintptr_t primary_route = 0;
+    std::uint64_t primary_count = 0;
+    std::uint64_t other_count = 0;
+    std::uint64_t no_route = 0;
+    std::uint64_t sampled = 0;
+
+    // The prior shader-routes diagnostic provides exact route counts.
+    // This command selects the first observed route as a representative;
+    // if other entry addresses exist, report their count separately.
+    for (const ShaderCount &entry : g_seen)
+    {
+        const auto shader = entry.identity.load(std::memory_order_acquire);
+        if (shader == 0 || entry.bindings.load(std::memory_order_relaxed) == 0)
+            continue;
+
+        ++sampled;
+        const auto route = entry.create_entry.load(std::memory_order_acquire);
+        if (route == 0)
+        {
+            ++no_route;
+        }
+        else if (primary_route == 0)
+        {
+            primary_route = route;
+            ++primary_count;
+        }
+        else if (route == primary_route)
+        {
+            ++primary_count;
+        }
+        else
+        {
+            ++other_count;
+        }
+    }
+
+    if (primary_route == 0)
+        return "error:no-route-observations";
+
+    const auto hook_module = module_for_address(hooked_target);
+    const auto device_module = module_for_address(primary_route);
+
+    return "hookModule=" + hook_module +
+        ";deviceModule=" + device_module +
+        ";sameModule=" + std::to_string(hook_module == device_module ? 1 : 0) +
+        ";routeObjects=" + std::to_string(primary_count) +
+        ";otherRouteObjects=" + std::to_string(other_count) +
+        ";noRoute=" + std::to_string(no_route) +
+        ";total=" + std::to_string(sampled);
 }
 
 std::string coverage()
