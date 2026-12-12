@@ -10,5 +10,5 @@ namespace zulufx::graphics::pipeline
     std::string status();
     bool has_in_flight() noexcept;
     // Must be called after MH_DisableHook and callback drain.
-    void after_disable() noexcept;
+    std::string after_disable();
 }
