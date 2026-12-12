@@ -4,6 +4,7 @@
 #include "dxgi_observer.hpp"
 #include "shader_sampling.hpp"
 #include "shader_identity.hpp"
+#include "engine_pipeline.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
@@ -352,12 +353,17 @@ std::string stop_observer()
     // Wait for callbacks that had entered the hooks before disabling them.
     // If they do not drain, retain the trampolines instead of freeing live code.
     const ULONGLONG start = GetTickCount64();
-    while (g_in_flight.load(std::memory_order_acquire) != 0)
+    while (g_in_flight.load(std::memory_order_acquire) != 0 ||
+           pipeline::has_in_flight())
     {
         if (GetTickCount64() - start >= 2000)
             return "error:observer-drain-timeout";
         Sleep(1);
     }
+
+    const std::string pipeline_error = pipeline::after_disable();
+    if (!pipeline_error.empty())
+        return pipeline_error;
 
     if (g_game_create_target != nullptr)
     {
@@ -399,6 +405,20 @@ std::string stop_observer()
     sampling::release_game_device();
     reset_hook_state();
     return "observer=stopped";
+}
+
+std::string attach_engine_pipeline()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    return pipeline::attach();
+}
+
+std::string engine_pipeline_status()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::status();
 }
 
 std::string observer_status()
