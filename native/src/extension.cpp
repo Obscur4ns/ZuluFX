@@ -10,7 +10,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.3.0";
+    constexpr char kVersion[] = "0.4.0";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -53,7 +53,12 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
         write_response(output, output_size, "bridge-ready;renderer=not-implemented");
     else if (std::strcmp(command, "observer-start") == 0 ||
              std::strcmp(command, "observer-stop") == 0 ||
-             std::strcmp(command, "observer-status") == 0)
+             std::strcmp(command, "observer-status") == 0 ||
+             std::strcmp(command, "sample-off") == 0 ||
+             std::strcmp(command, "sample-on") == 0 ||
+             std::strcmp(command, "sample-pause") == 0 ||
+             std::strcmp(command, "sample-status") == 0 ||
+             std::strcmp(command, "sample-compare") == 0)
     {
         try
         {
@@ -63,8 +68,18 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
                 response = zulufx::graphics::start_observer();
             else if (std::strcmp(command, "observer-stop") == 0)
                 response = zulufx::graphics::stop_observer();
-            else
+            else if (std::strcmp(command, "observer-status") == 0)
                 response = zulufx::graphics::observer_status();
+            else if (std::strcmp(command, "sample-off") == 0)
+                response = zulufx::graphics::sample_control("off");
+            else if (std::strcmp(command, "sample-on") == 0)
+                response = zulufx::graphics::sample_control("on");
+            else if (std::strcmp(command, "sample-pause") == 0)
+                response = zulufx::graphics::sample_control("pause");
+            else if (std::strcmp(command, "sample-status") == 0)
+                response = zulufx::graphics::sample_status();
+            else
+                response = zulufx::graphics::sample_compare();
 
             write_response(output, output_size, response.c_str());
         }
