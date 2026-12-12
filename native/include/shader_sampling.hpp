@@ -12,4 +12,5 @@ namespace zulufx::graphics::sampling
     std::string status();
     std::string compare();
     std::string coverage();
+    std::string sample_coverage();
 }
