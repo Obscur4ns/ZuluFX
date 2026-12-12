@@ -1,5 +1,5 @@
-// ZuluFX DXGI observer: opt-in, read-only Present hook for local testing.
-// No rendering, resource mutation, or shader interception happens here.
+// ZuluFX DirectX 11 observer: opt-in Present and PSSetShader diagnostics.
+// The hooks only count calls and forward all arguments unchanged.
 
 #include "dxgi_observer.hpp"
 
@@ -18,18 +18,54 @@ namespace zulufx::graphics
 namespace
 {
     using PresentFunction = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain *, UINT, UINT);
+    using PSSetShaderFunction = void(STDMETHODCALLTYPE *)(
+        ID3D11DeviceContext *, ID3D11PixelShader *,
+        ID3D11ClassInstance *const *, UINT);
 
     std::mutex g_control_mutex;
     std::atomic<std::uint64_t> g_present_calls{0};
+    std::atomic<std::uint64_t> g_ps_bind_calls{0};
+    std::atomic<std::uint64_t> g_ps_null_calls{0};
+    std::atomic<std::uint32_t> g_in_flight{0};
+
     PresentFunction g_original_present = nullptr;
+    PSSetShaderFunction g_original_ps_set_shader = nullptr;
     void *g_present_target = nullptr;
+    void *g_ps_target = nullptr;
     bool g_observing = false;
+
+    class InFlightCall
+    {
+    public:
+        InFlightCall() noexcept
+        {
+            g_in_flight.fetch_add(1, std::memory_order_acq_rel);
+        }
+
+        ~InFlightCall()
+        {
+            g_in_flight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    };
 
     HRESULT STDMETHODCALLTYPE observed_present(
         IDXGISwapChain *chain, UINT sync_interval, UINT flags)
     {
+        InFlightCall guard;
         g_present_calls.fetch_add(1, std::memory_order_relaxed);
         return g_original_present(chain, sync_interval, flags);
+    }
+
+    void STDMETHODCALLTYPE observed_ps_set_shader(
+        ID3D11DeviceContext *context, ID3D11PixelShader *shader,
+        ID3D11ClassInstance *const *class_instances, UINT class_count)
+    {
+        InFlightCall guard;
+        g_ps_bind_calls.fetch_add(1, std::memory_order_relaxed);
+        if (shader == nullptr)
+            g_ps_null_calls.fetch_add(1, std::memory_order_relaxed);
+
+        g_original_ps_set_shader(context, shader, class_instances, class_count);
     }
 
     std::string minhook_error(const char *operation, MH_STATUS status)
@@ -45,11 +81,12 @@ namespace
         return buffer;
     }
 
-    // Obtain the process-wide DXGI Present method address from a temporary,
-    // hidden D3D11 swap chain; the probe's resources are then released.
-    std::string find_present_address(void *&address)
+    // Query the COM vtables of a temporary D3D11 device and immediate context.
+    // These addresses are only candidates for the game's actual DXGI/D3D11 paths.
+    std::string find_hook_addresses(void *&present_address, void *&ps_address)
     {
-        address = nullptr;
+        present_address = nullptr;
+        ps_address = nullptr;
 
         constexpr wchar_t kWindowClass[] = L"ZuluFX_DXGI_ProbeWindow";
         WNDCLASSW wc = {};
@@ -89,11 +126,20 @@ namespace
             nullptr, 0, D3D11_SDK_VERSION, &desc,
             &swap_chain, &device, nullptr, &context);
 
-        if (SUCCEEDED(hr) && swap_chain != nullptr)
+        if (SUCCEEDED(hr))
         {
-            // IDXGISwapChain inherits 8 COM methods; Present occupies slot 8.
-            void **vtable = *reinterpret_cast<void ***>(swap_chain);
-            address = vtable[8];
+            if (swap_chain != nullptr)
+            {
+                // IDXGISwapChain::Present is slot 8.
+                void **vtable = *reinterpret_cast<void ***>(swap_chain);
+                present_address = vtable[8];
+            }
+            if (context != nullptr)
+            {
+                // ID3D11DeviceContext::PSSetShader is slot 9.
+                void **vtable = *reinterpret_cast<void ***>(context);
+                ps_address = vtable[9];
+            }
         }
 
         if (context != nullptr)
@@ -107,8 +153,8 @@ namespace
 
         if (FAILED(hr))
             return hresult_error(hr);
-        if (address == nullptr)
-            return "error:probe-present-address";
+        if (present_address == nullptr || ps_address == nullptr)
+            return "error:probe-hook-address";
 
         return {};
     }
@@ -116,7 +162,9 @@ namespace
     void reset_hook_state()
     {
         g_present_target = nullptr;
+        g_ps_target = nullptr;
         g_original_present = nullptr;
+        g_original_ps_set_shader = nullptr;
         g_observing = false;
     }
 }
@@ -128,11 +176,12 @@ std::string start_observer()
     if (g_observing)
         return "observer=active";
 
-    if (g_present_target != nullptr)
+    if (g_present_target != nullptr || g_ps_target != nullptr)
         return "error:observer-needs-cleanup";
 
-    void *address = nullptr;
-    const std::string probe_error = find_present_address(address);
+    void *present_address = nullptr;
+    void *ps_address = nullptr;
+    const std::string probe_error = find_hook_addresses(present_address, ps_address);
     if (!probe_error.empty())
         return probe_error;
 
@@ -140,25 +189,40 @@ std::string start_observer()
     if (result != MH_OK)
         return minhook_error("minhook-init", result);
 
-    void *trampoline = nullptr;
-    result = MH_CreateHook(address, reinterpret_cast<void *>(&observed_present), &trampoline);
+    void *present_trampoline = nullptr;
+    result = MH_CreateHook(present_address,
+        reinterpret_cast<void *>(&observed_present), &present_trampoline);
     if (result != MH_OK)
     {
         MH_Uninitialize();
-        return minhook_error("create-hook", result);
+        return minhook_error("create-present-hook", result);
     }
 
-    g_present_target = address;
-    g_original_present = reinterpret_cast<PresentFunction>(trampoline);
+    g_present_target = present_address;
+    g_original_present = reinterpret_cast<PresentFunction>(present_trampoline);
 
-    // Keep the extension resident after installing a process-wide hook.
-    // The hook is disabled explicitly with observer-stop or at process exit.
+    void *ps_trampoline = nullptr;
+    result = MH_CreateHook(ps_address,
+        reinterpret_cast<void *>(&observed_ps_set_shader), &ps_trampoline);
+    if (result != MH_OK)
+    {
+        MH_RemoveHook(g_present_target);
+        MH_Uninitialize();
+        reset_hook_state();
+        return minhook_error("create-ps-hook", result);
+    }
+
+    g_ps_target = ps_address;
+    g_original_ps_set_shader = reinterpret_cast<PSSetShaderFunction>(ps_trampoline);
+
+    // A process-wide hook must never remain patched after its DLL unloads.
     HMODULE pinned_module = nullptr;
-    const DWORD pin_flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                            GET_MODULE_HANDLE_EX_FLAG_PIN;
+    constexpr DWORD pin_flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                 GET_MODULE_HANDLE_EX_FLAG_PIN;
     if (!GetModuleHandleExW(pin_flags,
         reinterpret_cast<LPCWSTR>(&observed_present), &pinned_module))
     {
+        MH_RemoveHook(g_ps_target);
         MH_RemoveHook(g_present_target);
         MH_Uninitialize();
         reset_hook_state();
@@ -166,13 +230,18 @@ std::string start_observer()
     }
 
     g_present_calls.store(0, std::memory_order_relaxed);
-    result = MH_EnableHook(g_present_target);
+    g_ps_bind_calls.store(0, std::memory_order_relaxed);
+    g_ps_null_calls.store(0, std::memory_order_relaxed);
+
+    result = MH_EnableHook(MH_ALL_HOOKS);
     if (result != MH_OK)
     {
+        MH_DisableHook(MH_ALL_HOOKS);
+        MH_RemoveHook(g_ps_target);
         MH_RemoveHook(g_present_target);
         MH_Uninitialize();
         reset_hook_state();
-        return minhook_error("enable-hook", result);
+        return minhook_error("enable-hooks", result);
     }
 
     g_observing = true;
@@ -183,19 +252,45 @@ std::string stop_observer()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
 
-    if (g_present_target == nullptr)
+    if (g_present_target == nullptr && g_ps_target == nullptr)
         return "observer=stopped";
 
-    const MH_STATUS disabled = MH_DisableHook(g_present_target);
+    const MH_STATUS disabled = MH_DisableHook(MH_ALL_HOOKS);
     if (disabled != MH_OK && disabled != MH_ERROR_DISABLED)
-        return minhook_error("disable-hook", disabled);
+        return minhook_error("disable-hooks", disabled);
 
     g_observing = false;
-    const MH_STATUS removed = MH_RemoveHook(g_present_target);
-    if (removed != MH_OK)
-        return minhook_error("remove-hook", removed);
 
-    MH_Uninitialize();
+    // Wait for callbacks that had entered the hooks before disabling them.
+    // If they do not drain, retain the trampolines instead of freeing live code.
+    const ULONGLONG start = GetTickCount64();
+    while (g_in_flight.load(std::memory_order_acquire) != 0)
+    {
+        if (GetTickCount64() - start >= 2000)
+            return "error:observer-drain-timeout";
+        Sleep(1);
+    }
+
+    if (g_ps_target != nullptr)
+    {
+        const MH_STATUS removed = MH_RemoveHook(g_ps_target);
+        if (removed != MH_OK)
+            return minhook_error("remove-ps-hook", removed);
+        g_ps_target = nullptr;
+    }
+
+    if (g_present_target != nullptr)
+    {
+        const MH_STATUS removed = MH_RemoveHook(g_present_target);
+        if (removed != MH_OK)
+            return minhook_error("remove-present-hook", removed);
+        g_present_target = nullptr;
+    }
+
+    const MH_STATUS uninitialized = MH_Uninitialize();
+    if (uninitialized != MH_OK)
+        return minhook_error("minhook-uninit", uninitialized);
+
     reset_hook_state();
     return "observer=stopped";
 }
@@ -205,6 +300,8 @@ std::string observer_status()
     std::lock_guard<std::mutex> lock(g_control_mutex);
 
     return std::string("observer=") + (g_observing ? "active" : "stopped") +
-        ";present=" + std::to_string(g_present_calls.load(std::memory_order_relaxed));
+        ";present=" + std::to_string(g_present_calls.load(std::memory_order_relaxed)) +
+        ";psbind=" + std::to_string(g_ps_bind_calls.load(std::memory_order_relaxed)) +
+        ";psnull=" + std::to_string(g_ps_null_calls.load(std::memory_order_relaxed));
 }
 }
