@@ -82,6 +82,15 @@ std::uint64_t hash_for(ID3D11PixelShader *shader) noexcept
     return entry != g_hashes.end() ? entry->second : 0;
 }
 
+void forget(ID3D11PixelShader *shader) noexcept
+{
+    if (shader == nullptr)
+        return;
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_hashes.erase(reinterpret_cast<std::uintptr_t>(shader));
+}
+
 std::string status()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
