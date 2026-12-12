@@ -32,14 +32,17 @@ namespace
     std::atomic<std::uint64_t> g_present_calls{0};
     std::atomic<std::uint64_t> g_ps_bind_calls{0};
     std::atomic<std::uint64_t> g_ps_null_calls{0};
+    std::atomic<std::uint64_t> g_game_create_calls{0};
     std::atomic<std::uint32_t> g_in_flight{0};
 
     PresentFunction g_original_present = nullptr;
     PSSetShaderFunction g_original_ps_set_shader = nullptr;
     CreatePixelShaderFunction g_original_create_pixel_shader = nullptr;
+    CreatePixelShaderFunction g_original_game_create_pixel_shader = nullptr;
     void *g_present_target = nullptr;
     void *g_ps_target = nullptr;
     void *g_create_target = nullptr;
+    void *g_game_create_target = nullptr;
     bool g_observing = false;
 
     class InFlightCall
@@ -84,6 +87,24 @@ namespace
     {
         InFlightCall guard;
         const HRESULT result = g_original_create_pixel_shader(
+            device, bytecode, bytecode_length, linkage, shader_out);
+
+        if (SUCCEEDED(result) && shader_out != nullptr && *shader_out != nullptr)
+        {
+            identity::record_created(bytecode, bytecode_length, *shader_out);
+            sampling::record_created_shader(*shader_out);
+        }
+
+        return result;
+    }
+
+    HRESULT STDMETHODCALLTYPE observed_game_create_pixel_shader(
+        ID3D11Device *device, const void *bytecode, SIZE_T bytecode_length,
+        ID3D11ClassLinkage *linkage, ID3D11PixelShader **shader_out)
+    {
+        InFlightCall guard;
+        g_game_create_calls.fetch_add(1, std::memory_order_relaxed);
+        const HRESULT result = g_original_game_create_pixel_shader(
             device, bytecode, bytecode_length, linkage, shader_out);
 
         if (SUCCEEDED(result) && shader_out != nullptr && *shader_out != nullptr)
@@ -200,6 +221,8 @@ namespace
         g_present_target = nullptr;
         g_ps_target = nullptr;
         g_create_target = nullptr;
+        g_game_create_target = nullptr;
+        g_original_game_create_pixel_shader = nullptr;
         g_original_present = nullptr;
         g_original_ps_set_shader = nullptr;
         g_original_create_pixel_shader = nullptr;
@@ -216,7 +239,7 @@ std::string start_observer()
         return "observer=active";
 
     if (g_present_target != nullptr || g_ps_target != nullptr ||
-        g_create_target != nullptr)
+        g_create_target != nullptr || g_game_create_target != nullptr)
         return "error:observer-needs-cleanup";
 
     void *present_address = nullptr;
@@ -291,6 +314,7 @@ std::string start_observer()
     g_present_calls.store(0, std::memory_order_relaxed);
     g_ps_bind_calls.store(0, std::memory_order_relaxed);
     g_ps_null_calls.store(0, std::memory_order_relaxed);
+    g_game_create_calls.store(0, std::memory_order_relaxed);
     sampling::reset();
     identity::reset();
 
@@ -315,7 +339,7 @@ std::string stop_observer()
     std::lock_guard<std::mutex> lock(g_control_mutex);
 
     if (g_present_target == nullptr && g_ps_target == nullptr &&
-        g_create_target == nullptr)
+        g_create_target == nullptr && g_game_create_target == nullptr)
         return "observer=stopped";
 
     const MH_STATUS disabled = MH_DisableHook(MH_ALL_HOOKS);
@@ -333,6 +357,15 @@ std::string stop_observer()
         if (GetTickCount64() - start >= 2000)
             return "error:observer-drain-timeout";
         Sleep(1);
+    }
+
+    if (g_game_create_target != nullptr)
+    {
+        const MH_STATUS removed = MH_RemoveHook(g_game_create_target);
+        if (removed != MH_OK)
+            return minhook_error("remove-game-create-hook", removed);
+        g_game_create_target = nullptr;
+        g_original_game_create_pixel_shader = nullptr;
     }
 
     if (g_create_target != nullptr)
@@ -363,6 +396,7 @@ std::string stop_observer()
     if (uninitialized != MH_OK)
         return minhook_error("minhook-uninit", uninitialized);
 
+    sampling::release_game_device();
     reset_hook_state();
     return "observer=stopped";
 }
@@ -374,7 +408,50 @@ std::string observer_status()
     return std::string("observer=") + (g_observing ? "active" : "stopped") +
         ";present=" + std::to_string(g_present_calls.load(std::memory_order_relaxed)) +
         ";psbind=" + std::to_string(g_ps_bind_calls.load(std::memory_order_relaxed)) +
-        ";psnull=" + std::to_string(g_ps_null_calls.load(std::memory_order_relaxed));
+        ";psnull=" + std::to_string(g_ps_null_calls.load(std::memory_order_relaxed)) +
+        ";gameHook=" + std::to_string(g_game_create_target != nullptr ? 1 : 0) +
+        ";gameCreates=" + std::to_string(g_game_create_calls.load(std::memory_order_relaxed));
+}
+
+std::string attach_game_creation()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    if (g_game_create_target != nullptr)
+        return "game-hook=active";
+
+    const auto address = sampling::game_create_entry();
+    if (address == 0)
+        return "error:game-device-not-seen";
+
+    void *target = reinterpret_cast<void *>(address);
+    if (target == g_create_target)
+        return "game-hook=already-covered";
+    if (target == g_ps_target || target == g_present_target)
+        return "error:unexpected-game-hook-address";
+
+    void *trampoline = nullptr;
+    MH_STATUS result = MH_CreateHook(target,
+        reinterpret_cast<void *>(&observed_game_create_pixel_shader),
+        &trampoline);
+    if (result != MH_OK)
+        return minhook_error("create-game-hook", result);
+
+    g_original_game_create_pixel_shader =
+        reinterpret_cast<CreatePixelShaderFunction>(trampoline);
+    g_game_create_calls.store(0, std::memory_order_relaxed);
+
+    result = MH_EnableHook(target);
+    if (result != MH_OK)
+    {
+        MH_RemoveHook(target);
+        g_original_game_create_pixel_shader = nullptr;
+        return minhook_error("enable-game-hook", result);
+    }
+
+    g_game_create_target = target;
+    return "game-hook=active";
 }
 
 std::string sample_control(const char *mode)
