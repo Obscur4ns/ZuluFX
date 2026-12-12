@@ -12,7 +12,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.6.0";
+    constexpr char kVersion[] = "0.6.1";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -54,6 +54,7 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
     else if (std::strcmp(command, "status") == 0)
         write_response(output, output_size, "bridge-ready;renderer=not-implemented");
     else if (std::strcmp(command, "engine-graphics") == 0 ||
+             std::strcmp(command, "engine-identity") == 0 ||
              std::strcmp(command, "observer-start") == 0 ||
              std::strcmp(command, "observer-stop") == 0 ||
              std::strcmp(command, "observer-status") == 0 ||
@@ -79,6 +80,9 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
             if (std::strcmp(command, "engine-graphics") == 0)
                 response = zulufx::graphics::engine::status(
                     zulufx::graphics::engine::snapshot(),
+                    zulufx::graphics::sampling::borrowed_game_device());
+            else if (std::strcmp(command, "engine-identity") == 0)
+                response = zulufx::graphics::engine::identity_status(
                     zulufx::graphics::sampling::borrowed_game_device());
             else if (std::strcmp(command, "observer-start") == 0)
                 response = zulufx::graphics::start_observer();
