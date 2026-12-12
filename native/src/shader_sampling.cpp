@@ -554,6 +554,7 @@ std::string shader_routes(std::uintptr_t hooked_target)
         return "error:observer-not-active";
 
     std::uint64_t known_match = 0;
+    std::uint64_t known_other = 0;
     std::uint64_t unknown_match = 0;
     std::uint64_t unknown_other = 0;
     std::uint64_t no_route = 0;
@@ -582,9 +583,12 @@ std::string shader_routes(std::uintptr_t hooked_target)
             else
                 ++unknown_match;
         }
-        else if (!known)
+        else
         {
-            ++unknown_other;
+            if (known)
+                ++known_other;
+            else
+                ++unknown_other;
             if (other_entry == 0)
                 other_entry = path;
         }
@@ -599,6 +603,7 @@ std::string shader_routes(std::uintptr_t hooked_target)
 
     return std::string("hook=") + hook_text +
         ";knownMatch=" + std::to_string(known_match) +
+        ";knownOther=" + std::to_string(known_other) +
         ";unknownMatch=" + std::to_string(unknown_match) +
         ";unknownOther=" + std::to_string(unknown_other) +
         ";noRoute=" + std::to_string(no_route) +
