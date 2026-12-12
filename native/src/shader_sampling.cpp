@@ -291,6 +291,67 @@ std::string compare()
     return result;
 }
 
+struct ModeCoverage
+{
+    std::uint64_t objects = 0;
+    std::uint64_t known_objects = 0;
+    std::uint64_t bindings = 0;
+    std::uint64_t known_bindings = 0;
+};
+
+static ModeCoverage summarize_mode(const Table &table)
+{
+    ModeCoverage result;
+
+    for (const ShaderCount &entry : table)
+    {
+        const auto key = entry.identity.load(std::memory_order_acquire);
+        if (key == 0)
+            continue;
+
+        const auto count = entry.bindings.load(std::memory_order_relaxed);
+        if (count == 0)
+            continue;
+
+        ++result.objects;
+        result.bindings += count;
+
+        if (identity::hash_for(reinterpret_cast<ID3D11PixelShader *>(key)) != 0)
+        {
+            ++result.known_objects;
+            result.known_bindings += count;
+        }
+    }
+
+    return result;
+}
+
+std::string sample_coverage()
+{
+    if (g_mode.load(std::memory_order_acquire) != 0)
+        return "error:pause-sampling-first";
+
+    const auto off_frames = g_off_frames.load(std::memory_order_relaxed);
+    const auto on_frames = g_on_frames.load(std::memory_order_relaxed);
+    if (off_frames < 30 || on_frames < 30)
+        return "error:need-at-least-30-frames-per-mode";
+
+    // Fingerprint checks happen only when requested, never in a draw callback.
+    const auto off = summarize_mode(g_off);
+    const auto on = summarize_mode(g_on);
+
+    return "off=" + std::to_string(off.known_objects) +
+        "/" + std::to_string(off.objects) +
+        "obj," + std::to_string(off.known_bindings) +
+        "/" + std::to_string(off.bindings) +
+        "bind;on=" + std::to_string(on.known_objects) +
+        "/" + std::to_string(on.objects) +
+        "obj," + std::to_string(on.known_bindings) +
+        "/" + std::to_string(on.bindings) +
+        "bind;dropped=" +
+        std::to_string(g_dropped.load(std::memory_order_relaxed));
+}
+
 std::string coverage()
 {
     // No bytecode reads or mutex acquisition happen in the PSSetShader callback.
