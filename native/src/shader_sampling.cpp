@@ -100,6 +100,12 @@ namespace
             return 0;
 
         const auto key = reinterpret_cast<std::uintptr_t>(device);
+        if (create_entry != nullptr)
+        {
+            // ID3D11Device::CreatePixelShader occupies COM vtable slot 15.
+            void **vtable = *reinterpret_cast<void ***>(device);
+            *create_entry = reinterpret_cast<std::uintptr_t>(vtable[15]);
+        }
 
         ID3D11Device *expected = nullptr;
         if (!g_game_device.compare_exchange_strong(
@@ -109,14 +115,6 @@ namespace
             device->Release();
         }
         // The winning GetDevice reference is retained until the observer stops.
-
-        if (create_entry != nullptr)
-        {
-            // ID3D11Device::CreatePixelShader occupies COM vtable slot 15.
-            void **vtable = *reinterpret_cast<void ***>(device);
-            *create_entry = reinterpret_cast<std::uintptr_t>(vtable[15]);
-        }
-
         return key;
     }
 
