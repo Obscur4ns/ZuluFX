@@ -2,6 +2,7 @@
 
 #include <d3d11.h>
 #include <string>
+#include <cstdint>
 
 namespace zulufx::graphics::sampling
 {
@@ -15,4 +16,5 @@ namespace zulufx::graphics::sampling
     std::string coverage();
     std::string sample_coverage();
     std::string device_coverage();
+    std::string shader_routes(std::uintptr_t hooked_target);
 }
