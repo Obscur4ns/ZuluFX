@@ -437,12 +437,12 @@ std::string probe_shader_creation()
 
     if (errors != nullptr)
         errors->Release();
-    FreeLibrary(compiler_module);
 
     if (FAILED(compiled_result) || compiled == nullptr)
     {
         if (compiled != nullptr)
             compiled->Release();
+        FreeLibrary(compiler_module);
         return "error:probe-compile";
     }
 
@@ -454,6 +454,7 @@ std::string probe_shader_creation()
     if (FAILED(device_result) || device == nullptr)
     {
         compiled->Release();
+        FreeLibrary(compiler_module);
         return "error:probe-device";
     }
 
@@ -462,6 +463,7 @@ std::string probe_shader_creation()
         compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, &shader);
 
     compiled->Release();
+    FreeLibrary(compiler_module);
 
     if (FAILED(shader_result) || shader == nullptr)
     {
