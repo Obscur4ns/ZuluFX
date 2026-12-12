@@ -19,11 +19,19 @@ namespace
 {
     constexpr std::size_t kSlots = 4096;
     constexpr std::size_t kTopCandidates = 6;
+    constexpr std::size_t kDeviceSlots = 16;
 
     struct ShaderCount
     {
         std::atomic<std::uintptr_t> identity{0};
+        std::atomic<std::uintptr_t> owning_device{0};
         std::atomic<std::uint64_t> bindings{0};
+    };
+
+    struct DeviceCount
+    {
+        std::atomic<std::uintptr_t> device{0};
+        std::atomic<std::uint64_t> creations{0};
     };
 
     using Table = std::array<ShaderCount, kSlots>;
@@ -33,6 +41,7 @@ namespace
     // Whole-session bindings, including periods when off/on sampling is paused.
     // This table is bounded and updated without a fingerprint lookup on each bind.
     Table g_seen{};
+    std::array<DeviceCount, kDeviceSlots> g_creation_devices{};
 
     // 0 = paused, 1 = NVGs off, 2 = NVGs on.
     std::atomic<unsigned int> g_mode{0};
@@ -43,6 +52,7 @@ namespace
     std::atomic<std::uint64_t> g_dropped{0};
     std::atomic<std::uint64_t> g_seen_dropped{0};
     std::atomic<std::uint64_t> g_seen_binds{0};
+    std::atomic<std::uint64_t> g_creation_devices_dropped{0};
 
     std::size_t hash_identity(std::uintptr_t identity) noexcept
     {
@@ -50,9 +60,25 @@ namespace
             ((identity >> 4) ^ (identity >> 16) ^ (identity >> 32)) % kSlots);
     }
 
+    std::uintptr_t get_shader_device(ID3D11PixelShader *shader) noexcept
+    {
+        if (shader == nullptr)
+            return 0;
+
+        ID3D11Device *device = nullptr;
+        shader->GetDevice(&device);
+        if (device == nullptr)
+            return 0;
+
+        const auto key = reinterpret_cast<std::uintptr_t>(device);
+        device->Release();
+        return key;
+    }
+
     void add_shader(
         Table &table, std::uintptr_t identity,
-        std::atomic<std::uint64_t> &dropped) noexcept
+        std::atomic<std::uint64_t> &dropped,
+        ID3D11PixelShader *device_source = nullptr) noexcept
     {
         const std::size_t start = hash_identity(identity);
 
@@ -69,6 +95,10 @@ namespace
                     std::memory_order_acquire))
                 {
                     existing = identity;
+                    if (device_source != nullptr)
+                        entry.owning_device.store(
+                            get_shader_device(device_source),
+                            std::memory_order_release);
                 }
                 else
                 {
@@ -122,6 +152,9 @@ void reset() noexcept
         g_off[i].bindings.store(0, std::memory_order_relaxed);
         g_on[i].bindings.store(0, std::memory_order_relaxed);
         g_seen[i].bindings.store(0, std::memory_order_relaxed);
+        g_off[i].owning_device.store(0, std::memory_order_relaxed);
+        g_on[i].owning_device.store(0, std::memory_order_relaxed);
+        g_seen[i].owning_device.store(0, std::memory_order_relaxed);
         g_off[i].identity.store(0, std::memory_order_release);
         g_on[i].identity.store(0, std::memory_order_release);
         g_seen[i].identity.store(0, std::memory_order_release);
@@ -134,6 +167,13 @@ void reset() noexcept
     g_dropped.store(0, std::memory_order_relaxed);
     g_seen_dropped.store(0, std::memory_order_relaxed);
     g_seen_binds.store(0, std::memory_order_relaxed);
+    g_creation_devices_dropped.store(0, std::memory_order_relaxed);
+
+    for (auto &slot : g_creation_devices)
+    {
+        slot.creations.store(0, std::memory_order_relaxed);
+        slot.device.store(0, std::memory_order_release);
+    }
 }
 
 void record_present() noexcept
@@ -153,7 +193,7 @@ void record_shader(ID3D11PixelShader *shader) noexcept
 
     const std::uintptr_t key = reinterpret_cast<std::uintptr_t>(shader);
     g_seen_binds.fetch_add(1, std::memory_order_relaxed);
-    add_shader(g_seen, key, g_seen_dropped);
+    add_shader(g_seen, key, g_seen_dropped, shader);
 
     const unsigned int mode = g_mode.load(std::memory_order_relaxed);
     if (mode == 1)
@@ -166,6 +206,36 @@ void record_shader(ID3D11PixelShader *shader) noexcept
         g_on_binds.fetch_add(1, std::memory_order_relaxed);
         add_shader(g_on, key, g_dropped);
     }
+}
+
+void record_created_shader(ID3D11PixelShader *shader) noexcept
+{
+    const auto device_key = get_shader_device(shader);
+    if (device_key == 0)
+        return;
+
+    for (auto &slot : g_creation_devices)
+    {
+        auto key = slot.device.load(std::memory_order_acquire);
+        if (key == 0)
+        {
+            std::uintptr_t expected = 0;
+            if (slot.device.compare_exchange_strong(
+                expected, device_key, std::memory_order_acq_rel,
+                std::memory_order_acquire))
+                key = device_key;
+            else
+                key = expected;
+        }
+
+        if (key == device_key)
+        {
+            slot.creations.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+
+    g_creation_devices_dropped.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::string set_mode(const char *mode)
@@ -350,6 +420,116 @@ std::string sample_coverage()
         "/" + std::to_string(on.bindings) +
         "bind;dropped=" +
         std::to_string(g_dropped.load(std::memory_order_relaxed));
+}
+
+std::string device_coverage()
+{
+    // Shader->GetDevice is called only on first observed binding, while
+    // the shader object is known to be alive; never from this report.
+    struct DeviceSummary
+    {
+        std::uintptr_t key = 0;
+        std::uint64_t created = 0;
+        std::uint64_t objects = 0;
+        std::uint64_t known_objects = 0;
+        std::uint64_t binds = 0;
+        std::uint64_t known_binds = 0;
+    };
+
+    std::array<DeviceSummary, kDeviceSlots * 2> devices{};
+    std::size_t used = 0;
+    std::uint64_t unassigned_objects = 0;
+
+    auto get_summary = [&](std::uintptr_t key) -> DeviceSummary *
+    {
+        if (key == 0)
+            return nullptr;
+
+        for (std::size_t i = 0; i < used; ++i)
+            if (devices[i].key == key)
+                return &devices[i];
+
+        if (used == devices.size())
+            return nullptr;
+
+        DeviceSummary &item = devices[used++];
+        item.key = key;
+        return &item;
+    };
+
+    for (const auto &entry : g_creation_devices)
+    {
+        const auto key = entry.device.load(std::memory_order_acquire);
+        const auto created = entry.creations.load(std::memory_order_relaxed);
+        if (auto *summary = get_summary(key))
+            summary->created += created;
+    }
+
+    for (const auto &entry : g_seen)
+    {
+        const auto shader = entry.identity.load(std::memory_order_acquire);
+        if (shader == 0)
+            continue;
+
+        const auto device = entry.owning_device.load(std::memory_order_acquire);
+        const auto count = entry.bindings.load(std::memory_order_relaxed);
+        auto *summary = get_summary(device);
+        if (summary == nullptr)
+        {
+            ++unassigned_objects;
+            continue;
+        }
+
+        ++summary->objects;
+        summary->binds += count;
+
+        if (identity::hash_for(reinterpret_cast<ID3D11PixelShader *>(shader)) != 0)
+        {
+            ++summary->known_objects;
+            summary->known_binds += count;
+        }
+    }
+
+    std::size_t created_devices = 0;
+    std::size_t bound_devices = 0;
+    std::uint64_t total_created = 0;
+    std::uint64_t total_binds = 0;
+    std::size_t primary = 0;
+
+    for (std::size_t i = 0; i < used; ++i)
+    {
+        const auto &item = devices[i];
+        if (item.created != 0)
+            ++created_devices;
+        if (item.objects != 0)
+            ++bound_devices;
+        total_created += item.created;
+        total_binds += item.binds;
+        if (item.binds > devices[primary].binds)
+            primary = i;
+    }
+
+    if (used == 0 || devices[primary].binds == 0)
+        return "error:no-device-bindings";
+
+    const auto &main = devices[primary];
+    char key[32] = {};
+    std::snprintf(key, sizeof(key), "%llX",
+        static_cast<unsigned long long>(main.key));
+
+    return std::string("createdDevices=") + std::to_string(created_devices) +
+        ";boundDevices=" + std::to_string(bound_devices) +
+        ";main=" + key +
+        ";created=" + std::to_string(main.created) +
+        ";objects=" + std::to_string(main.objects) +
+        ";known=" + std::to_string(main.known_objects) +
+        ";binds=" + std::to_string(main.binds) +
+        ";knownBinds=" + std::to_string(main.known_binds) +
+        ";otherCreated=" + std::to_string(total_created - main.created) +
+        ";otherBinds=" + std::to_string(total_binds - main.binds) +
+        ";unassigned=" + std::to_string(unassigned_objects) +
+        ";dropped=" + std::to_string(g_seen_dropped.load(std::memory_order_relaxed) +
+            g_creation_devices_dropped.load(std::memory_order_relaxed));
 }
 
 std::string coverage()
