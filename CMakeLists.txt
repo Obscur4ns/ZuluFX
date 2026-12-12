@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ZuluFXNative VERSION 0.5.6 LANGUAGES C CXX)
+project(ZuluFXNative VERSION 0.5.7 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ZuluFX Native Core currently targets Windows x64 only.")
