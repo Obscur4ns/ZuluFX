@@ -7,4 +7,8 @@ namespace zulufx::graphics
     std::string start_observer();
     std::string stop_observer();
     std::string observer_status();
+
+    std::string sample_control(const char *mode);
+    std::string sample_status();
+    std::string sample_compare();
 }
