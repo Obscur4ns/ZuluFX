@@ -122,6 +122,11 @@ namespace
     {
         CallbackGuard guard;
         record_draw(context, false, vertices);
+        if (is_engine_context(context) &&
+            capture::should_skip_draw(
+                g_current_target.load(std::memory_order_relaxed),
+                g_current_shader.load(std::memory_order_relaxed), vertices))
+            return;
         g_original_draw(context, vertices, start_vertex);
     }
 
@@ -337,6 +342,23 @@ std::string pass_compare()
     return capture::pass_compare();
 }
 
+std::string arm_pass_probe(unsigned rank)
+{
+    if (!g_active)
+        return "error:pipeline-not-active";
+    return capture::arm_probe(rank);
+}
+
+std::string pass_probe_status()
+{
+    return capture::probe_status();
+}
+
+std::string stop_pass_probe()
+{
+    return capture::disarm_probe();
+}
+
 std::string status()
 {
     return std::string("pipeline=") + (g_active ? "active" : "stopped") +
@@ -356,6 +378,7 @@ bool has_in_flight() noexcept
 
 std::string after_disable()
 {
+    capture::disarm_probe();
     capture::set_mode("pause");
     if (has_in_flight())
         return "error:engine-pipeline-still-active";
