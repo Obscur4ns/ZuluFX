@@ -56,6 +56,12 @@ namespace
     Sample g_on{};
     // 0=paused, 1=NVG off, 2=NVG on.
     std::atomic<unsigned> g_mode{0};
+    constexpr unsigned kProbeFrames = 240;
+    std::atomic<std::uintptr_t> g_probe_target{0};
+    std::atomic<std::uintptr_t> g_probe_shader{0};
+    std::atomic<unsigned> g_probe_remaining{0};
+    std::atomic<unsigned> g_probe_rank{0};
+    std::atomic<std::uint64_t> g_probe_suppressed{0};
 
     Sample *active() noexcept
     {
@@ -144,6 +150,11 @@ void reset() noexcept
 {
     // Called before pipeline hooks are enabled. Modes never reset mid-capture.
     g_mode.store(0, std::memory_order_release);
+    g_probe_remaining.store(0, std::memory_order_release);
+    g_probe_rank.store(0, std::memory_order_relaxed);
+    g_probe_shader.store(0, std::memory_order_relaxed);
+    g_probe_target.store(0, std::memory_order_relaxed);
+    g_probe_suppressed.store(0, std::memory_order_relaxed);
     clear(g_off);
     clear(g_on);
 }
@@ -152,6 +163,12 @@ void record_present() noexcept
 {
     if (Sample *sample = active())
         sample->frames.fetch_add(1, std::memory_order_relaxed);
+
+    unsigned remaining = g_probe_remaining.load(std::memory_order_relaxed);
+    while (remaining != 0 && !g_probe_remaining.compare_exchange_weak(
+        remaining, remaining - 1, std::memory_order_acq_rel))
+    {
+    }
 }
 
 void record_target() noexcept
@@ -426,5 +443,112 @@ std::string pass_compare()
     out << ";dropped=" << g_off.pass_dropped.load(std::memory_order_relaxed)
         << "/" << g_on.pass_dropped.load(std::memory_order_relaxed);
     return out.str();
+}
+
+std::string arm_probe(unsigned rank)
+{
+    if (rank < 1 || rank > 5)
+        return "error:probe-rank-1-through-5";
+    if (g_mode.load(std::memory_order_acquire) != 0)
+        return "error:pause-pipeline-before-probe";
+    const auto off_frames = g_off.frames.load(std::memory_order_acquire);
+    const auto on_frames = g_on.frames.load(std::memory_order_acquire);
+    if (off_frames < 30 || on_frames < 30)
+        return "error:probe-needs-off-on-samples";
+
+    std::unordered_map<std::uint64_t, std::uint64_t> off_draws;
+    off_draws.reserve(kPassSlots);
+    for (const auto &slot : g_off.passes)
+    {
+        const std::uint64_t key = slot.key.load(std::memory_order_acquire);
+        if (key != 0)
+            off_draws.emplace(key, slot.draws.load(std::memory_order_relaxed));
+    }
+
+    std::vector<PassCandidate> candidates;
+    candidates.reserve(kPassSlots);
+    for (const auto &slot : g_on.passes)
+    {
+        const std::uint64_t key = slot.key.load(std::memory_order_acquire);
+        if (key == 0)
+            continue;
+        const std::uintptr_t shader = slot.shader.load(std::memory_order_acquire);
+        const std::uintptr_t target = slot.target.load(std::memory_order_acquire);
+        const std::uint64_t on = slot.draws.load(std::memory_order_relaxed);
+        const auto off_it = off_draws.find(key);
+        const std::uint64_t off = off_it == off_draws.end() ? 0 : off_it->second;
+
+        // We only suppress candidates completely absent during NVG-off capture.
+        if (shader == 0 || target == 0 || on == 0 || off != 0)
+            continue;
+
+        PassCandidate candidate;
+        candidate.key = key;
+        candidate.shader = shader;
+        candidate.target = target;
+        candidate.on = on;
+        candidate.off = off;
+        candidate.difference = rate(on, on_frames);
+        candidates.push_back(candidate);
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+        [](const PassCandidate &a, const PassCandidate &b)
+        {
+            return a.difference > b.difference;
+        });
+
+    if (rank > candidates.size())
+        return "error:probe-rank-unavailable;found=" +
+            std::to_string(candidates.size());
+
+    const PassCandidate &selected = candidates[rank - 1];
+    g_probe_remaining.store(0, std::memory_order_release);
+    g_probe_target.store(selected.target, std::memory_order_relaxed);
+    g_probe_shader.store(selected.shader, std::memory_order_relaxed);
+    g_probe_suppressed.store(0, std::memory_order_relaxed);
+    g_probe_rank.store(rank, std::memory_order_relaxed);
+    g_probe_remaining.store(kProbeFrames, std::memory_order_release);
+
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(1)
+        << "probe=armed;rank=" << rank
+        << ";frames=" << kProbeFrames
+        << ";rateOn=" << selected.difference << "/100f";
+    return out.str();
+}
+
+bool should_skip_draw(std::uintptr_t render_target,
+    std::uintptr_t pixel_shader, std::uint32_t vertex_count) noexcept
+{
+    if (vertex_count != 3 && vertex_count != 4 && vertex_count != 6)
+        return false;
+    if (g_probe_remaining.load(std::memory_order_acquire) == 0)
+        return false;
+    if (render_target == 0 || pixel_shader == 0 ||
+        render_target != g_probe_target.load(std::memory_order_relaxed) ||
+        pixel_shader != g_probe_shader.load(std::memory_order_relaxed))
+        return false;
+    g_probe_suppressed.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+std::string probe_status()
+{
+    const unsigned rank = g_probe_rank.load(std::memory_order_relaxed);
+    const unsigned remaining = g_probe_remaining.load(std::memory_order_acquire);
+    return std::string("probe=") +
+        (rank == 0 ? "off" : remaining == 0 ? "expired" : "active") +
+        ";rank=" + std::to_string(rank) +
+        ";remaining=" + std::to_string(remaining) +
+        ";suppressed=" +
+        std::to_string(g_probe_suppressed.load(std::memory_order_relaxed));
+}
+
+std::string disarm_probe()
+{
+    g_probe_remaining.store(0, std::memory_order_release);
+    g_probe_rank.store(0, std::memory_order_relaxed);
+    return probe_status();
 }
 }
