@@ -10,6 +10,9 @@ namespace zulufx::graphics
     std::string observer_status();
     std::string attach_engine_pipeline();
     std::string engine_pipeline_status();
+    std::string pipeline_sample_control(const char *mode);
+    std::string pipeline_sample_status();
+    std::string pipeline_sample_compare();
 
     std::string sample_control(const char *mode);
     std::string sample_status();
