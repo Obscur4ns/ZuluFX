@@ -3,6 +3,7 @@
 
 #include "engine_pipeline.hpp"
 #include "engine_graphics.hpp"
+#include "pipeline_capture.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
@@ -86,8 +87,11 @@ namespace
         else
             g_draw_calls.fetch_add(1, std::memory_order_relaxed);
 
-        if (g_current_target.load(std::memory_order_relaxed) == 0)
+        const std::uintptr_t target =
+            g_current_target.load(std::memory_order_relaxed);
+        if (target == 0)
             g_draw_without_rt.fetch_add(1, std::memory_order_relaxed);
+        capture::record_draw(target, indexed);
     }
 
     void STDMETHODCALLTYPE hooked_targets(
@@ -101,6 +105,7 @@ namespace
             g_current_target.store(
                 reinterpret_cast<std::uintptr_t>(view), std::memory_order_relaxed);
             g_rt_sets.fetch_add(1, std::memory_order_relaxed);
+            capture::record_target();
             if (view != nullptr)
                 g_rt_non_null.fetch_add(1, std::memory_order_relaxed);
         }
@@ -272,7 +277,32 @@ std::string attach()
     g_draw_calls.store(0, std::memory_order_relaxed);
     g_indexed_calls.store(0, std::memory_order_relaxed);
     g_draw_without_rt.store(0, std::memory_order_relaxed);
+    capture::reset();
     return hook_targets(targets);
+}
+
+void record_present() noexcept
+{
+    capture::record_present();
+}
+
+std::string sample_control(const char *mode)
+{
+    if (!g_active)
+        return "error:pipeline-not-active";
+    return capture::set_mode(mode);
+}
+
+std::string sample_status()
+{
+    return capture::status();
+}
+
+std::string sample_compare()
+{
+    if (!g_active)
+        return "error:pipeline-not-active";
+    return capture::compare();
 }
 
 std::string status()
@@ -293,6 +323,7 @@ bool has_in_flight() noexcept
 
 std::string after_disable()
 {
+    capture::set_mode("pause");
     if (has_in_flight())
         return "error:engine-pipeline-still-active";
 
