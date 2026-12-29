@@ -17,4 +17,9 @@ namespace zulufx::graphics::pipeline::capture
     std::string compare();
     std::string pass_status();
     std::string pass_compare();
+    std::string arm_probe(unsigned rank);
+    std::string probe_status();
+    std::string disarm_probe();
+    bool should_skip_draw(std::uintptr_t render_target,
+        std::uintptr_t pixel_shader, std::uint32_t vertex_count) noexcept;
 }
