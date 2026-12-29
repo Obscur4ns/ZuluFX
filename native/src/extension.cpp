@@ -12,7 +12,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.6.2";
+    constexpr char kVersion[] = "0.6.3";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -53,7 +53,12 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
         write_response(output, output_size, kProtocol);
     else if (std::strcmp(command, "status") == 0)
         write_response(output, output_size, "bridge-ready;renderer=not-implemented");
-    else if (std::strcmp(command, "pipeline-attach") == 0 ||
+    else if (std::strcmp(command, "pipeline-off") == 0 ||
+             std::strcmp(command, "pipeline-on") == 0 ||
+             std::strcmp(command, "pipeline-pause") == 0 ||
+             std::strcmp(command, "pipeline-sample-status") == 0 ||
+             std::strcmp(command, "pipeline-compare") == 0 ||
+             std::strcmp(command, "pipeline-attach") == 0 ||
              std::strcmp(command, "pipeline-status") == 0 ||
              std::strcmp(command, "engine-graphics") == 0 ||
              std::strcmp(command, "engine-identity") == 0 ||
@@ -79,7 +84,17 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
         {
             std::string response;
 
-            if (std::strcmp(command, "pipeline-attach") == 0)
+            if (std::strcmp(command, "pipeline-off") == 0)
+                response = zulufx::graphics::pipeline_sample_control("off");
+            else if (std::strcmp(command, "pipeline-on") == 0)
+                response = zulufx::graphics::pipeline_sample_control("on");
+            else if (std::strcmp(command, "pipeline-pause") == 0)
+                response = zulufx::graphics::pipeline_sample_control("pause");
+            else if (std::strcmp(command, "pipeline-sample-status") == 0)
+                response = zulufx::graphics::pipeline_sample_status();
+            else if (std::strcmp(command, "pipeline-compare") == 0)
+                response = zulufx::graphics::pipeline_sample_compare();
+            else if (std::strcmp(command, "pipeline-attach") == 0)
                 response = zulufx::graphics::attach_engine_pipeline();
             else if (std::strcmp(command, "pipeline-status") == 0)
                 response = zulufx::graphics::engine_pipeline_status();
