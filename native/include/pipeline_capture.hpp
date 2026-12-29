@@ -17,6 +17,11 @@ namespace zulufx::graphics::pipeline::capture
     std::string compare();
     std::string pass_status();
     std::string pass_compare();
+    bool target_meta_needed(std::uintptr_t target) noexcept;
+    void record_target_meta(std::uintptr_t target, std::uintptr_t resource,
+        std::uint32_t width, std::uint32_t height, std::uint32_t rtv_format,
+        std::uint32_t texture_format, std::uint32_t sample_count) noexcept;
+    std::string pass_target_info();
     std::string arm_probe(unsigned rank);
     std::string probe_status();
     std::string disarm_probe();
