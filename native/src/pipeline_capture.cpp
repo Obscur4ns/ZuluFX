@@ -62,6 +62,10 @@ namespace
     std::atomic<unsigned> g_probe_remaining{0};
     std::atomic<unsigned> g_probe_rank{0};
     std::atomic<std::uint64_t> g_probe_suppressed{0};
+    std::atomic<std::uint64_t> g_probe_draws{0};
+    std::atomic<std::uint64_t> g_probe_small_draws{0};
+    std::atomic<std::uint64_t> g_probe_shader_hits{0};
+    std::atomic<std::uint64_t> g_probe_target_hits{0};
 
     Sample *active() noexcept
     {
@@ -155,6 +159,10 @@ void reset() noexcept
     g_probe_shader.store(0, std::memory_order_relaxed);
     g_probe_target.store(0, std::memory_order_relaxed);
     g_probe_suppressed.store(0, std::memory_order_relaxed);
+    g_probe_draws.store(0, std::memory_order_relaxed);
+    g_probe_small_draws.store(0, std::memory_order_relaxed);
+    g_probe_shader_hits.store(0, std::memory_order_relaxed);
+    g_probe_target_hits.store(0, std::memory_order_relaxed);
     clear(g_off);
     clear(g_on);
 }
@@ -511,6 +519,10 @@ std::string arm_probe(unsigned rank)
     g_probe_target.store(selected.target, std::memory_order_relaxed);
     g_probe_shader.store(selected.shader, std::memory_order_relaxed);
     g_probe_suppressed.store(0, std::memory_order_relaxed);
+    g_probe_draws.store(0, std::memory_order_relaxed);
+    g_probe_small_draws.store(0, std::memory_order_relaxed);
+    g_probe_shader_hits.store(0, std::memory_order_relaxed);
+    g_probe_target_hits.store(0, std::memory_order_relaxed);
     g_probe_rank.store(rank, std::memory_order_relaxed);
     g_probe_remaining.store(kProbeFrames, std::memory_order_release);
 
@@ -525,14 +537,27 @@ std::string arm_probe(unsigned rank)
 bool should_skip_draw(std::uintptr_t render_target,
     std::uintptr_t pixel_shader, std::uint32_t vertex_count) noexcept
 {
-    if (vertex_count != 3 && vertex_count != 4 && vertex_count != 6)
-        return false;
     if (g_probe_remaining.load(std::memory_order_acquire) == 0)
         return false;
-    if (render_target == 0 || pixel_shader == 0 ||
-        render_target != g_probe_target.load(std::memory_order_relaxed) ||
-        pixel_shader != g_probe_shader.load(std::memory_order_relaxed))
+
+    g_probe_draws.fetch_add(1, std::memory_order_relaxed);
+    if (vertex_count != 3 && vertex_count != 4 && vertex_count != 6)
         return false;
+
+    g_probe_small_draws.fetch_add(1, std::memory_order_relaxed);
+
+    const bool shader_match = pixel_shader != 0 &&
+        pixel_shader == g_probe_shader.load(std::memory_order_relaxed);
+    const bool target_match = render_target != 0 &&
+        render_target == g_probe_target.load(std::memory_order_relaxed);
+
+    if (shader_match)
+        g_probe_shader_hits.fetch_add(1, std::memory_order_relaxed);
+    if (target_match)
+        g_probe_target_hits.fetch_add(1, std::memory_order_relaxed);
+    if (!shader_match || !target_match)
+        return false;
+
     g_probe_suppressed.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -545,6 +570,10 @@ std::string probe_status()
         (rank == 0 ? "off" : remaining == 0 ? "expired" : "active") +
         ";rank=" + std::to_string(rank) +
         ";remaining=" + std::to_string(remaining) +
+        ";draw=" + std::to_string(g_probe_draws.load(std::memory_order_relaxed)) +
+        ";small=" + std::to_string(g_probe_small_draws.load(std::memory_order_relaxed)) +
+        ";shader=" + std::to_string(g_probe_shader_hits.load(std::memory_order_relaxed)) +
+        ";target=" + std::to_string(g_probe_target_hits.load(std::memory_order_relaxed)) +
         ";suppressed=" +
         std::to_string(g_probe_suppressed.load(std::memory_order_relaxed));
 }
