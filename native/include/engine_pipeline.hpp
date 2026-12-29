@@ -15,6 +15,9 @@ namespace zulufx::graphics::pipeline
         ID3D11PixelShader *shader) noexcept;
     std::string pass_status();
     std::string pass_compare();
+    std::string arm_pass_probe(unsigned rank);
+    std::string pass_probe_status();
+    std::string stop_pass_probe();
     void record_present() noexcept;
     std::string sample_control(const char *mode);
     std::string sample_status();
