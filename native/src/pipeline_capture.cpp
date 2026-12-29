@@ -249,11 +249,15 @@ std::string set_mode(const char *mode)
 {
     if (std::strcmp(mode, "off") == 0)
     {
+        g_probe_remaining.store(0, std::memory_order_release);
+        g_probe_rank.store(0, std::memory_order_relaxed);
         g_mode.store(1, std::memory_order_release);
         return "pipelineSample=off";
     }
     if (std::strcmp(mode, "on") == 0)
     {
+        g_probe_remaining.store(0, std::memory_order_release);
+        g_probe_rank.store(0, std::memory_order_relaxed);
         g_mode.store(2, std::memory_order_release);
         return "pipelineSample=on";
     }
