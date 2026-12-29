@@ -455,6 +455,26 @@ std::string pipeline_pass_compare()
     return pipeline::pass_compare();
 }
 
+std::string pipeline_probe_arm(unsigned rank)
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    return pipeline::arm_pass_probe(rank);
+}
+
+std::string pipeline_probe_status()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::pass_probe_status();
+}
+
+std::string pipeline_probe_off()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::stop_pass_probe();
+}
+
 std::string observer_status()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
