@@ -50,6 +50,8 @@ namespace
     DrawIndexedFunction g_original_indexed = nullptr;
     std::atomic<std::uintptr_t> g_context{0};
     std::atomic<std::uintptr_t> g_current_target{0};
+    std::atomic<std::uintptr_t> g_current_shader{0};
+    std::atomic<std::uint64_t> g_ps_binds{0};
     std::atomic<std::uint32_t> g_in_flight{0};
     std::atomic<std::uint64_t> g_rt_sets{0};
     std::atomic<std::uint64_t> g_rt_non_null{0};
@@ -77,7 +79,7 @@ namespace
             g_context.load(std::memory_order_acquire);
     }
 
-    void record_draw(ID3D11DeviceContext *context, bool indexed) noexcept
+    void record_draw(ID3D11DeviceContext *context, bool indexed, UINT elements) noexcept
     {
         if (!is_engine_context(context))
             return;
@@ -92,6 +94,9 @@ namespace
         if (target == 0)
             g_draw_without_rt.fetch_add(1, std::memory_order_relaxed);
         capture::record_draw(target, indexed);
+        if (!indexed)
+            capture::record_screen_pass(target,
+                g_current_shader.load(std::memory_order_relaxed), elements);
     }
 
     void STDMETHODCALLTYPE hooked_targets(
@@ -116,7 +121,7 @@ namespace
         ID3D11DeviceContext *context, UINT vertices, UINT start_vertex)
     {
         CallbackGuard guard;
-        record_draw(context, false);
+        record_draw(context, false, vertices);
         g_original_draw(context, vertices, start_vertex);
     }
 
@@ -125,7 +130,7 @@ namespace
         UINT start_index, INT base_vertex)
     {
         CallbackGuard guard;
-        record_draw(context, true);
+        record_draw(context, true, indices);
         g_original_indexed(context, indices, start_index, base_vertex);
     }
 
@@ -143,6 +148,7 @@ namespace
         g_original_indexed = nullptr;
         g_context.store(0, std::memory_order_release);
         g_current_target.store(0, std::memory_order_relaxed);
+        g_current_shader.store(0, std::memory_order_relaxed);
         g_active = false;
         g_route.clear();
     }
@@ -277,6 +283,8 @@ std::string attach()
     g_draw_calls.store(0, std::memory_order_relaxed);
     g_indexed_calls.store(0, std::memory_order_relaxed);
     g_draw_without_rt.store(0, std::memory_order_relaxed);
+    g_current_shader.store(0, std::memory_order_relaxed);
+    g_ps_binds.store(0, std::memory_order_relaxed);
     capture::reset();
     return hook_targets(targets);
 }
@@ -305,6 +313,30 @@ std::string sample_compare()
     return capture::compare();
 }
 
+void record_shader_binding(ID3D11DeviceContext *context,
+    ID3D11PixelShader *shader) noexcept
+{
+    if (!is_engine_context(context))
+        return;
+    g_current_shader.store(
+        reinterpret_cast<std::uintptr_t>(shader), std::memory_order_relaxed);
+    g_ps_binds.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::string pass_status()
+{
+    return std::string("psBinds=") +
+        std::to_string(g_ps_binds.load(std::memory_order_relaxed)) +
+        ";" + capture::pass_status();
+}
+
+std::string pass_compare()
+{
+    if (!g_active)
+        return "error:pipeline-not-active";
+    return capture::pass_compare();
+}
+
 std::string status()
 {
     return std::string("pipeline=") + (g_active ? "active" : "stopped") +
@@ -313,7 +345,8 @@ std::string status()
         ";rt0=" + std::to_string(g_rt_non_null.load(std::memory_order_relaxed)) +
         ";draw=" + std::to_string(g_draw_calls.load(std::memory_order_relaxed)) +
         ";indexed=" + std::to_string(g_indexed_calls.load(std::memory_order_relaxed)) +
-        ";drawNoRT=" + std::to_string(g_draw_without_rt.load(std::memory_order_relaxed));
+        ";drawNoRT=" + std::to_string(g_draw_without_rt.load(std::memory_order_relaxed)) +
+        ";psBinds=" + std::to_string(g_ps_binds.load(std::memory_order_relaxed));
 }
 
 bool has_in_flight() noexcept
