@@ -455,6 +455,12 @@ std::string pipeline_pass_compare()
     return pipeline::pass_compare();
 }
 
+std::string pipeline_pass_targets()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::pass_target_info();
+}
+
 std::string pipeline_probe_arm(unsigned rank)
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
