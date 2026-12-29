@@ -112,7 +112,46 @@ namespace
             g_rt_sets.fetch_add(1, std::memory_order_relaxed);
             capture::record_target();
             if (view != nullptr)
+            {
                 g_rt_non_null.fetch_add(1, std::memory_order_relaxed);
+
+                const auto target = reinterpret_cast<std::uintptr_t>(view);
+                if (capture::target_meta_needed(target))
+                {
+                    D3D11_RENDER_TARGET_VIEW_DESC view_desc{};
+                    view->GetDesc(&view_desc);
+
+                    ID3D11Resource *resource = nullptr;
+                    view->GetResource(&resource);
+                    const auto resource_id =
+                        reinterpret_cast<std::uintptr_t>(resource);
+                    UINT width = 0;
+                    UINT height = 0;
+                    UINT samples = 0;
+                    DXGI_FORMAT texture_format = DXGI_FORMAT_UNKNOWN;
+
+                    if (resource != nullptr)
+                    {
+                        ID3D11Texture2D *texture = nullptr;
+                        if (SUCCEEDED(resource->QueryInterface(
+                                IID_PPV_ARGS(&texture))) && texture != nullptr)
+                        {
+                            D3D11_TEXTURE2D_DESC texture_desc{};
+                            texture->GetDesc(&texture_desc);
+                            width = texture_desc.Width;
+                            height = texture_desc.Height;
+                            texture_format = texture_desc.Format;
+                            samples = texture_desc.SampleDesc.Count;
+                            texture->Release();
+                        }
+                        resource->Release();
+                    }
+
+                    capture::record_target_meta(target, resource_id,
+                        width, height, static_cast<std::uint32_t>(view_desc.Format),
+                        static_cast<std::uint32_t>(texture_format), samples);
+                }
+            }
         }
         g_original_targets(context, count, views, depth);
     }
@@ -340,6 +379,13 @@ std::string pass_compare()
     if (!g_active)
         return "error:pipeline-not-active";
     return capture::pass_compare();
+}
+
+std::string pass_target_info()
+{
+    if (!g_active)
+        return "error:pipeline-not-active";
+    return capture::pass_target_info();
 }
 
 std::string arm_pass_probe(unsigned rank)
