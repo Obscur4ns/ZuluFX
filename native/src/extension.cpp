@@ -12,7 +12,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.6.5";
+    constexpr char kVersion[] = "0.6.6";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
