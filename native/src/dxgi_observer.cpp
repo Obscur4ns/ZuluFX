@@ -79,6 +79,7 @@ namespace
         if (shader == nullptr)
             g_ps_null_calls.fetch_add(1, std::memory_order_relaxed);
         sampling::record_shader(shader);
+        pipeline::record_shader_binding(context, shader);
 
         g_original_ps_set_shader(context, shader, class_instances, class_count);
     }
@@ -440,6 +441,18 @@ std::string pipeline_sample_compare()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
     return pipeline::sample_compare();
+}
+
+std::string pipeline_pass_status()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::pass_status();
+}
+
+std::string pipeline_pass_compare()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::pass_compare();
 }
 
 std::string observer_status()
