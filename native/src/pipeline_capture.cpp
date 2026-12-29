@@ -563,6 +563,7 @@ std::string pass_target_info()
             continue;
 
         PassCandidate candidate;
+        candidate.key = key;
         candidate.shader = slot.shader.load(std::memory_order_acquire);
         candidate.target = slot.target.load(std::memory_order_acquire);
         candidate.on = slot.draws.load(std::memory_order_relaxed);
@@ -575,7 +576,9 @@ std::string pass_target_info()
     std::sort(candidates.begin(), candidates.end(),
         [](const PassCandidate &a, const PassCandidate &b)
         {
-            return a.difference > b.difference;
+            if (a.difference != b.difference)
+                return a.difference > b.difference;
+            return a.key < b.key;
         });
 
     std::ostringstream out;
@@ -670,7 +673,9 @@ std::string arm_probe(unsigned rank)
     std::sort(candidates.begin(), candidates.end(),
         [](const PassCandidate &a, const PassCandidate &b)
         {
-            return a.difference > b.difference;
+            if (a.difference != b.difference)
+                return a.difference > b.difference;
+            return a.key < b.key;
         });
 
     if (rank > candidates.size())
