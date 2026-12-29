@@ -22,9 +22,18 @@ namespace
 {
     constexpr std::size_t kSlots = 2048;
     constexpr std::size_t kTop = 5;
+    constexpr std::size_t kPassSlots = 4096;
 
     struct TargetSlot
     {
+        std::atomic<std::uintptr_t> target{0};
+        std::atomic<std::uint64_t> draws{0};
+    };
+
+    struct PassSlot
+    {
+        std::atomic<std::uint64_t> key{0};
+        std::atomic<std::uintptr_t> shader{0};
         std::atomic<std::uintptr_t> target{0};
         std::atomic<std::uint64_t> draws{0};
     };
@@ -37,7 +46,10 @@ namespace
         std::atomic<std::uint64_t> indexed{0};
         std::atomic<std::uint64_t> no_first_target{0};
         std::atomic<std::uint64_t> dropped{0};
+        std::atomic<std::uint64_t> screen_draws{0};
+        std::atomic<std::uint64_t> pass_dropped{0};
         std::array<TargetSlot, kSlots> targets{};
+        std::array<PassSlot, kPassSlots> passes{};
     };
 
     Sample g_off{};
@@ -59,6 +71,15 @@ namespace
         sample.indexed.store(0, std::memory_order_relaxed);
         sample.no_first_target.store(0, std::memory_order_relaxed);
         sample.dropped.store(0, std::memory_order_relaxed);
+        sample.screen_draws.store(0, std::memory_order_relaxed);
+        sample.pass_dropped.store(0, std::memory_order_relaxed);
+        for (auto &slot : sample.passes)
+        {
+            slot.draws.store(0, std::memory_order_relaxed);
+            slot.shader.store(0, std::memory_order_relaxed);
+            slot.target.store(0, std::memory_order_relaxed);
+            slot.key.store(0, std::memory_order_relaxed);
+        }
         for (auto &slot : sample.targets)
         {
             slot.draws.store(0, std::memory_order_relaxed);
@@ -99,6 +120,16 @@ namespace
         return frames == 0 ? 0.0 :
             static_cast<double>(count) * 100.0 / static_cast<double>(frames);
     }
+
+    struct PassCandidate
+    {
+        std::uint64_t key = 0;
+        std::uintptr_t shader = 0;
+        std::uintptr_t target = 0;
+        std::uint64_t off = 0;
+        std::uint64_t on = 0;
+        double difference = 0.0;
+    };
 
     struct Candidate
     {
@@ -146,6 +177,55 @@ void record_draw(std::uintptr_t render_target, bool indexed) noexcept
         return;
     }
     count_target(*sample, render_target);
+}
+
+void record_screen_pass(std::uintptr_t render_target,
+    std::uintptr_t pixel_shader, std::uint32_t vertex_count) noexcept
+{
+    if (vertex_count != 3 && vertex_count != 4 && vertex_count != 6)
+        return;
+
+    Sample *sample = active();
+    if (sample == nullptr)
+        return;
+
+    sample->screen_draws.fetch_add(1, std::memory_order_relaxed);
+    if (render_target == 0 || pixel_shader == 0)
+        return;
+
+    std::uint64_t key = 14695981039346656037ULL;
+    key = (key ^ static_cast<std::uint64_t>(pixel_shader)) * 1099511628211ULL;
+    key = (key ^ static_cast<std::uint64_t>(render_target)) * 1099511628211ULL;
+    if (key == 0)
+        key = 1;
+
+    const std::size_t bucket = static_cast<std::size_t>(key % kPassSlots);
+    for (std::size_t i = 0; i < kPassSlots; ++i)
+    {
+        PassSlot &slot = sample->passes[(bucket + i) % kPassSlots];
+        std::uint64_t found = slot.key.load(std::memory_order_acquire);
+        if (found == 0)
+        {
+            std::uint64_t empty = 0;
+            if (slot.key.compare_exchange_strong(
+                    empty, key, std::memory_order_acq_rel))
+            {
+                slot.shader.store(pixel_shader, std::memory_order_release);
+                slot.target.store(render_target, std::memory_order_release);
+                found = key;
+            }
+            else
+                found = empty;
+        }
+
+        if (found == key)
+        {
+            slot.draws.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+
+    sample->pass_dropped.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::string set_mode(const char *mode)
@@ -258,5 +338,93 @@ std::string compare()
         << g_off.dropped.load(std::memory_order_relaxed)
         << "/" << g_on.dropped.load(std::memory_order_relaxed);
     return out.str();
+
+std::string pass_status()
+{
+    std::ostringstream out;
+    const unsigned mode = g_mode.load(std::memory_order_acquire);
+    out << "passSample=" << (mode == 1 ? "off" : mode == 2 ? "on" : "paused")
+        << ";frames=" << g_off.frames.load(std::memory_order_relaxed)
+        << "/" << g_on.frames.load(std::memory_order_relaxed)
+        << ";smallDraw=" << g_off.screen_draws.load(std::memory_order_relaxed)
+        << "/" << g_on.screen_draws.load(std::memory_order_relaxed)
+        << ";dropped=" << g_off.pass_dropped.load(std::memory_order_relaxed)
+        << "/" << g_on.pass_dropped.load(std::memory_order_relaxed);
+    return out.str();
+}
+
+std::string pass_compare()
+{
+    if (g_mode.load(std::memory_order_acquire) != 0)
+        return "error:pause-pipeline-before-pass-compare";
+
+    const std::uint64_t off_frames = g_off.frames.load(std::memory_order_acquire);
+    const std::uint64_t on_frames = g_on.frames.load(std::memory_order_acquire);
+    if (off_frames < 30 || on_frames < 30)
+        return "error:pass-needs-30-frames;" + pass_status();
+
+    std::unordered_map<std::uint64_t, PassCandidate> candidates;
+    candidates.reserve(kPassSlots * 2);
+
+    for (const auto &slot : g_off.passes)
+    {
+        const auto key = slot.key.load(std::memory_order_acquire);
+        if (key == 0)
+            continue;
+        PassCandidate &pass = candidates[key];
+        pass.key = key;
+        pass.shader = slot.shader.load(std::memory_order_acquire);
+        pass.target = slot.target.load(std::memory_order_acquire);
+        pass.off = slot.draws.load(std::memory_order_relaxed);
+    }
+
+    for (const auto &slot : g_on.passes)
+    {
+        const auto key = slot.key.load(std::memory_order_acquire);
+        if (key == 0)
+            continue;
+        PassCandidate &pass = candidates[key];
+        pass.key = key;
+        pass.shader = slot.shader.load(std::memory_order_acquire);
+        pass.target = slot.target.load(std::memory_order_acquire);
+        pass.on = slot.draws.load(std::memory_order_relaxed);
+    }
+
+    std::vector<PassCandidate> ordered;
+    ordered.reserve(candidates.size());
+    for (auto &entry : candidates)
+    {
+        PassCandidate &pass = entry.second;
+        pass.difference = rate(pass.on, on_frames) - rate(pass.off, off_frames);
+        ordered.push_back(pass);
+    }
+
+    std::sort(ordered.begin(), ordered.end(),
+        [](const PassCandidate &a, const PassCandidate &b)
+        {
+            return std::abs(a.difference) > std::abs(b.difference);
+        });
+
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(1)
+        << "passCompare(100f):frames=" << off_frames << "/" << on_frames
+        << ";smallDraw=" << rate(g_off.screen_draws.load(std::memory_order_relaxed), off_frames)
+        << "/" << rate(g_on.screen_draws.load(std::memory_order_relaxed), on_frames)
+        << ";shader@target=";
+
+    for (std::size_t i = 0; i < (std::min)(ordered.size(), kTop); ++i)
+    {
+        if (i != 0)
+            out << ",";
+        const PassCandidate &pass = ordered[i];
+        out << std::hex << pass.shader << "@" << pass.target << std::dec
+            << "=" << rate(pass.off, off_frames)
+            << "/" << rate(pass.on, on_frames);
+    }
+
+    out << ";dropped=" << g_off.pass_dropped.load(std::memory_order_relaxed)
+        << "/" << g_on.pass_dropped.load(std::memory_order_relaxed);
+    return out.str();
+}
 }
 }
