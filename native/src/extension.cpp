@@ -12,7 +12,7 @@
 
 namespace
 {
-    constexpr char kVersion[] = "0.6.6";
+    constexpr char kVersion[] = "0.6.7";
     constexpr char kProtocol[] = "1";
 
     void write_response(char *output, unsigned int output_size, const char *message) noexcept
@@ -60,6 +60,7 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
              std::strcmp(command, "pipeline-probe-5") == 0 ||
              std::strcmp(command, "pipeline-probe-off") == 0 ||
              std::strcmp(command, "pipeline-probe-status") == 0 ||
+             std::strcmp(command, "pipeline-pass-targets") == 0 ||
              std::strcmp(command, "pipeline-pass-status") == 0 ||
              std::strcmp(command, "pipeline-pass-compare") == 0 ||
              std::strcmp(command, "pipeline-off") == 0 ||
@@ -102,6 +103,8 @@ void __stdcall RVExtension(char *output, unsigned int output_size, const char *c
                 response = zulufx::graphics::pipeline_probe_off();
             else if (std::strcmp(command, "pipeline-probe-status") == 0)
                 response = zulufx::graphics::pipeline_probe_status();
+            else if (std::strcmp(command, "pipeline-pass-targets") == 0)
+                response = zulufx::graphics::pipeline_pass_targets();
             else if (std::strcmp(command, "pipeline-pass-status") == 0)
                 response = zulufx::graphics::pipeline_pass_status();
             else if (std::strcmp(command, "pipeline-pass-compare") == 0)
