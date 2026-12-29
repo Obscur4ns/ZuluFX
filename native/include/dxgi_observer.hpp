@@ -15,6 +15,9 @@ namespace zulufx::graphics
     std::string pipeline_sample_compare();
     std::string pipeline_pass_status();
     std::string pipeline_pass_compare();
+    std::string pipeline_probe_arm(unsigned rank);
+    std::string pipeline_probe_status();
+    std::string pipeline_probe_off();
 
     std::string sample_control(const char *mode);
     std::string sample_status();
