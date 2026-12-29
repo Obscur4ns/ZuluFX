@@ -338,6 +338,7 @@ std::string compare()
         << g_off.dropped.load(std::memory_order_relaxed)
         << "/" << g_on.dropped.load(std::memory_order_relaxed);
     return out.str();
+}
 
 std::string pass_status()
 {
@@ -425,6 +426,5 @@ std::string pass_compare()
     out << ";dropped=" << g_off.pass_dropped.load(std::memory_order_relaxed)
         << "/" << g_on.pass_dropped.load(std::memory_order_relaxed);
     return out.str();
-}
 }
 }
