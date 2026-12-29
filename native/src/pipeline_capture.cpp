@@ -23,6 +23,7 @@ namespace
     constexpr std::size_t kSlots = 2048;
     constexpr std::size_t kTop = 5;
     constexpr std::size_t kPassSlots = 4096;
+    constexpr std::size_t kMetaSlots = 4096;
 
     struct TargetSlot
     {
@@ -36,6 +37,18 @@ namespace
         std::atomic<std::uintptr_t> shader{0};
         std::atomic<std::uintptr_t> target{0};
         std::atomic<std::uint64_t> draws{0};
+    };
+
+    struct TargetMeta
+    {
+        std::atomic<std::uintptr_t> target{0};
+        std::atomic<std::uintptr_t> resource{0};
+        std::atomic<std::uint32_t> width{0};
+        std::atomic<std::uint32_t> height{0};
+        std::atomic<std::uint32_t> rtv_format{0};
+        std::atomic<std::uint32_t> texture_format{0};
+        std::atomic<std::uint32_t> samples{0};
+        std::atomic<bool> ready{false};
     };
 
     struct Sample
@@ -54,6 +67,7 @@ namespace
 
     Sample g_off{};
     Sample g_on{};
+    std::array<TargetMeta, kMetaSlots> g_meta{};
     // 0=paused, 1=NVG off, 2=NVG on.
     std::atomic<unsigned> g_mode{0};
     constexpr unsigned kProbeFrames = 240;
@@ -165,6 +179,70 @@ void reset() noexcept
     g_probe_target_hits.store(0, std::memory_order_relaxed);
     clear(g_off);
     clear(g_on);
+    for (auto &slot : g_meta)
+    {
+        slot.ready.store(false, std::memory_order_relaxed);
+        slot.resource.store(0, std::memory_order_relaxed);
+        slot.width.store(0, std::memory_order_relaxed);
+        slot.height.store(0, std::memory_order_relaxed);
+        slot.rtv_format.store(0, std::memory_order_relaxed);
+        slot.texture_format.store(0, std::memory_order_relaxed);
+        slot.samples.store(0, std::memory_order_relaxed);
+        slot.target.store(0, std::memory_order_relaxed);
+    }
+}
+
+bool target_meta_needed(std::uintptr_t target) noexcept
+{
+    if (target == 0 || g_mode.load(std::memory_order_relaxed) == 0)
+        return false;
+
+    const std::size_t bucket =
+        static_cast<std::size_t>(((target >> 4) ^ (target >> 19)) % kMetaSlots);
+    for (std::size_t i = 0; i < kMetaSlots; ++i)
+    {
+        const auto found =
+            g_meta[(bucket + i) % kMetaSlots].target.load(std::memory_order_acquire);
+        if (found == target)
+            return false;
+        if (found == 0)
+            return true;
+    }
+    return false;
+}
+
+void record_target_meta(std::uintptr_t target, std::uintptr_t resource,
+    std::uint32_t width, std::uint32_t height, std::uint32_t rtv_format,
+    std::uint32_t texture_format, std::uint32_t sample_count) noexcept
+{
+    if (target == 0)
+        return;
+
+    const std::size_t bucket =
+        static_cast<std::size_t>(((target >> 4) ^ (target >> 19)) % kMetaSlots);
+    for (std::size_t i = 0; i < kMetaSlots; ++i)
+    {
+        TargetMeta &slot = g_meta[(bucket + i) % kMetaSlots];
+        auto found = slot.target.load(std::memory_order_acquire);
+        if (found == target)
+            return;
+        if (found == 0)
+        {
+            std::uintptr_t empty = 0;
+            if (!slot.target.compare_exchange_strong(
+                    empty, target, std::memory_order_acq_rel))
+                continue;
+
+            slot.resource.store(resource, std::memory_order_relaxed);
+            slot.width.store(width, std::memory_order_relaxed);
+            slot.height.store(height, std::memory_order_relaxed);
+            slot.rtv_format.store(rtv_format, std::memory_order_relaxed);
+            slot.texture_format.store(texture_format, std::memory_order_relaxed);
+            slot.samples.store(sample_count, std::memory_order_relaxed);
+            slot.ready.store(true, std::memory_order_release);
+            return;
+        }
+    }
 }
 
 void record_present() noexcept
@@ -454,6 +532,91 @@ std::string pass_compare()
 
     out << ";dropped=" << g_off.pass_dropped.load(std::memory_order_relaxed)
         << "/" << g_on.pass_dropped.load(std::memory_order_relaxed);
+    return out.str();
+}
+
+std::string pass_target_info()
+{
+    if (g_mode.load(std::memory_order_acquire) != 0)
+        return "error:pause-pipeline-before-target-info";
+
+    const auto on_frames = g_on.frames.load(std::memory_order_acquire);
+    const auto off_frames = g_off.frames.load(std::memory_order_acquire);
+    if (on_frames < 30 || off_frames < 30)
+        return "error:targets-need-30-frames-each";
+
+    std::unordered_map<std::uint64_t, std::uint64_t> off_counts;
+    off_counts.reserve(kPassSlots);
+    for (const auto &slot : g_off.passes)
+    {
+        const auto key = slot.key.load(std::memory_order_acquire);
+        if (key != 0)
+            off_counts.emplace(key, slot.draws.load(std::memory_order_relaxed));
+    }
+
+    std::vector<PassCandidate> candidates;
+    candidates.reserve(kPassSlots);
+    for (const auto &slot : g_on.passes)
+    {
+        const auto key = slot.key.load(std::memory_order_acquire);
+        if (key == 0 || off_counts.find(key) != off_counts.end())
+            continue;
+
+        PassCandidate candidate;
+        candidate.shader = slot.shader.load(std::memory_order_acquire);
+        candidate.target = slot.target.load(std::memory_order_acquire);
+        candidate.on = slot.draws.load(std::memory_order_relaxed);
+        if (candidate.shader == 0 || candidate.target == 0 || candidate.on == 0)
+            continue;
+        candidate.difference = rate(candidate.on, on_frames);
+        candidates.push_back(candidate);
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+        [](const PassCandidate &a, const PassCandidate &b)
+        {
+            return a.difference > b.difference;
+        });
+
+    std::ostringstream out;
+    out << "targets(onOnly):";
+    for (std::size_t i = 0; i < (std::min)(kTop, candidates.size()); ++i)
+    {
+        if (i != 0)
+            out << ";";
+        const PassCandidate &candidate = candidates[i];
+        out << (i + 1) << "=";
+        bool known = false;
+        const std::size_t bucket = static_cast<std::size_t>(
+            ((candidate.target >> 4) ^ (candidate.target >> 19)) % kMetaSlots);
+        for (std::size_t j = 0; j < kMetaSlots; ++j)
+        {
+            const TargetMeta &meta = g_meta[(bucket + j) % kMetaSlots];
+            const auto found = meta.target.load(std::memory_order_acquire);
+            if (found == candidate.target)
+            {
+                known = meta.ready.load(std::memory_order_acquire);
+                if (known)
+                {
+                    out << meta.width.load(std::memory_order_relaxed) << "x"
+                        << meta.height.load(std::memory_order_relaxed)
+                        << ",rv=" << meta.rtv_format.load(std::memory_order_relaxed)
+                        << ",tex=" << meta.texture_format.load(std::memory_order_relaxed)
+                        << ",ms=" << meta.samples.load(std::memory_order_relaxed)
+                        << ",res=" << std::hex
+                        << meta.resource.load(std::memory_order_relaxed)
+                        << std::dec;
+                }
+                break;
+            }
+            if (found == 0)
+                break;
+        }
+        if (!known)
+            out << "unknown";
+        out << ",shader=" << std::hex << candidate.shader
+            << ",rtv=" << candidate.target << std::dec;
+    }
     return out.str();
 }
 
