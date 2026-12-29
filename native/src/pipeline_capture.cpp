@@ -1,0 +1,262 @@
+// Bounded, allocation-free collection of NVG-off/on render-target usage.
+// In-process render-target pointers are temporary identities, not cache keys.
+
+#include "pipeline_capture.hpp"
+
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include <algorithm>
+
+namespace zulufx::graphics::pipeline::capture
+{
+namespace
+{
+    constexpr std::size_t kSlots = 2048;
+    constexpr std::size_t kTop = 5;
+
+    struct TargetSlot
+    {
+        std::atomic<std::uintptr_t> target{0};
+        std::atomic<std::uint64_t> draws{0};
+    };
+
+    struct Sample
+    {
+        std::atomic<std::uint64_t> frames{0};
+        std::atomic<std::uint64_t> target_sets{0};
+        std::atomic<std::uint64_t> draws{0};
+        std::atomic<std::uint64_t> indexed{0};
+        std::atomic<std::uint64_t> no_first_target{0};
+        std::atomic<std::uint64_t> dropped{0};
+        std::array<TargetSlot, kSlots> targets{};
+    };
+
+    Sample g_off{};
+    Sample g_on{};
+    // 0=paused, 1=NVG off, 2=NVG on.
+    std::atomic<unsigned> g_mode{0};
+
+    Sample *active() noexcept
+    {
+        const unsigned mode = g_mode.load(std::memory_order_relaxed);
+        return mode == 1 ? &g_off : (mode == 2 ? &g_on : nullptr);
+    }
+
+    void clear(Sample &sample) noexcept
+    {
+        sample.frames.store(0, std::memory_order_relaxed);
+        sample.target_sets.store(0, std::memory_order_relaxed);
+        sample.draws.store(0, std::memory_order_relaxed);
+        sample.indexed.store(0, std::memory_order_relaxed);
+        sample.no_first_target.store(0, std::memory_order_relaxed);
+        sample.dropped.store(0, std::memory_order_relaxed);
+        for (auto &slot : sample.targets)
+        {
+            slot.draws.store(0, std::memory_order_relaxed);
+            slot.target.store(0, std::memory_order_relaxed);
+        }
+    }
+
+    void count_target(Sample &sample, std::uintptr_t target) noexcept
+    {
+        // Target pointers are aligned. Mix low and high bits to reduce clustering.
+        std::size_t bucket = static_cast<std::size_t>(
+            ((target >> 4) ^ (target >> 17) ^ (target >> 31)) % kSlots);
+
+        for (std::size_t i = 0; i < kSlots; ++i)
+        {
+            TargetSlot &slot = sample.targets[(bucket + i) % kSlots];
+            std::uintptr_t found = slot.target.load(std::memory_order_acquire);
+            if (found == 0)
+            {
+                std::uintptr_t empty = 0;
+                if (slot.target.compare_exchange_strong(
+                        empty, target, std::memory_order_acq_rel))
+                    found = target;
+                else
+                    found = empty;
+            }
+            if (found == target)
+            {
+                slot.draws.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+        }
+        sample.dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    double rate(std::uint64_t count, std::uint64_t frames) noexcept
+    {
+        return frames == 0 ? 0.0 :
+            static_cast<double>(count) * 100.0 / static_cast<double>(frames);
+    }
+
+    struct Candidate
+    {
+        std::uintptr_t target = 0;
+        std::uint64_t off = 0;
+        std::uint64_t on = 0;
+        double difference = 0.0;
+    };
+}
+
+void reset() noexcept
+{
+    // Called before pipeline hooks are enabled. Modes never reset mid-capture.
+    g_mode.store(0, std::memory_order_release);
+    clear(g_off);
+    clear(g_on);
+}
+
+void record_present() noexcept
+{
+    if (Sample *sample = active())
+        sample->frames.fetch_add(1, std::memory_order_relaxed);
+}
+
+void record_target() noexcept
+{
+    if (Sample *sample = active())
+        sample->target_sets.fetch_add(1, std::memory_order_relaxed);
+}
+
+void record_draw(std::uintptr_t render_target, bool indexed) noexcept
+{
+    Sample *sample = active();
+    if (sample == nullptr)
+        return;
+
+    if (indexed)
+        sample->indexed.fetch_add(1, std::memory_order_relaxed);
+    else
+        sample->draws.fetch_add(1, std::memory_order_relaxed);
+
+    if (render_target == 0)
+    {
+        sample->no_first_target.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    count_target(*sample, render_target);
+}
+
+std::string set_mode(const char *mode)
+{
+    if (std::strcmp(mode, "off") == 0)
+    {
+        g_mode.store(1, std::memory_order_release);
+        return "pipelineSample=off";
+    }
+    if (std::strcmp(mode, "on") == 0)
+    {
+        g_mode.store(2, std::memory_order_release);
+        return "pipelineSample=on";
+    }
+    if (std::strcmp(mode, "pause") == 0)
+    {
+        g_mode.store(0, std::memory_order_release);
+        return "pipelineSample=paused";
+    }
+    return "error:pipeline-invalid-mode";
+}
+
+std::string status()
+{
+    std::ostringstream out;
+    const unsigned mode = g_mode.load(std::memory_order_acquire);
+    out << "pipelineSample=" << (mode == 1 ? "off" : mode == 2 ? "on" : "paused")
+        << ";frames=" << g_off.frames.load(std::memory_order_relaxed)
+        << "/" << g_on.frames.load(std::memory_order_relaxed)
+        << ";draw=" << g_off.draws.load(std::memory_order_relaxed)
+        << "/" << g_on.draws.load(std::memory_order_relaxed)
+        << ";indexed=" << g_off.indexed.load(std::memory_order_relaxed)
+        << "/" << g_on.indexed.load(std::memory_order_relaxed)
+        << ";rtSets=" << g_off.target_sets.load(std::memory_order_relaxed)
+        << "/" << g_on.target_sets.load(std::memory_order_relaxed)
+        << ";dropped=" << g_off.dropped.load(std::memory_order_relaxed)
+        << "/" << g_on.dropped.load(std::memory_order_relaxed);
+    return out.str();
+}
+
+std::string compare()
+{
+    const auto off_frames = g_off.frames.load(std::memory_order_acquire);
+    const auto on_frames = g_on.frames.load(std::memory_order_acquire);
+    if (off_frames < 30 || on_frames < 30)
+        return std::string("error:pipeline-needs-30-frames;") + status();
+
+    std::unordered_map<std::uintptr_t, Candidate> candidates;
+    candidates.reserve(kSlots * 2);
+
+    for (const auto &slot : g_off.targets)
+    {
+        const auto key = slot.target.load(std::memory_order_acquire);
+        if (key != 0)
+        {
+            Candidate &entry = candidates[key];
+            entry.target = key;
+            entry.off = slot.draws.load(std::memory_order_relaxed);
+        }
+    }
+    for (const auto &slot : g_on.targets)
+    {
+        const auto key = slot.target.load(std::memory_order_acquire);
+        if (key != 0)
+        {
+            Candidate &entry = candidates[key];
+            entry.target = key;
+            entry.on = slot.draws.load(std::memory_order_relaxed);
+        }
+    }
+
+    std::vector<Candidate> sorted;
+    sorted.reserve(candidates.size());
+    for (auto &item : candidates)
+    {
+        Candidate &entry = item.second;
+        entry.difference = rate(entry.on, on_frames) -
+            rate(entry.off, off_frames);
+        sorted.push_back(entry);
+    }
+
+    std::sort(sorted.begin(), sorted.end(),
+        [](const Candidate &a, const Candidate &b)
+        {
+            return std::abs(a.difference) > std::abs(b.difference);
+        });
+
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(1)
+        << "pipelineCompare(100f):frames=" << off_frames << "/" << on_frames
+        << ";draw=" << rate(g_off.draws.load(std::memory_order_relaxed), off_frames)
+        << "/" << rate(g_on.draws.load(std::memory_order_relaxed), on_frames)
+        << ";indexed=" << rate(g_off.indexed.load(std::memory_order_relaxed), off_frames)
+        << "/" << rate(g_on.indexed.load(std::memory_order_relaxed), on_frames)
+        << ";rtSets=" << rate(g_off.target_sets.load(std::memory_order_relaxed), off_frames)
+        << "/" << rate(g_on.target_sets.load(std::memory_order_relaxed), on_frames)
+        << ";targets:";
+
+    const std::size_t count = (std::min)(kTop, sorted.size());
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const Candidate &candidate = sorted[i];
+        if (i != 0)
+            out << ",";
+        out << std::hex << candidate.target << std::dec
+            << "=" << rate(candidate.off, off_frames)
+            << "/" << rate(candidate.on, on_frames);
+    }
+    out << ";dropped="
+        << g_off.dropped.load(std::memory_order_relaxed)
+        << "/" << g_on.dropped.load(std::memory_order_relaxed);
+    return out.str();
+}
+}
