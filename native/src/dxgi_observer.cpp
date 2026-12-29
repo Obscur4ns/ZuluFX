@@ -66,6 +66,7 @@ namespace
         InFlightCall guard;
         g_present_calls.fetch_add(1, std::memory_order_relaxed);
         sampling::record_present();
+        pipeline::record_present();
         return g_original_present(chain, sync_interval, flags);
     }
 
@@ -419,6 +420,26 @@ std::string engine_pipeline_status()
 {
     std::lock_guard<std::mutex> lock(g_control_mutex);
     return pipeline::status();
+}
+
+std::string pipeline_sample_control(const char *mode)
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    if (!g_observing)
+        return "error:observer-not-active";
+    return pipeline::sample_control(mode);
+}
+
+std::string pipeline_sample_status()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::sample_status();
+}
+
+std::string pipeline_sample_compare()
+{
+    std::lock_guard<std::mutex> lock(g_control_mutex);
+    return pipeline::sample_compare();
 }
 
 std::string observer_status()
